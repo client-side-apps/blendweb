@@ -3382,9 +3382,18 @@ static wmOperatorStatus wm_open_mainfile__select_file_path_exec(bContext *C, wmO
   UNUSED_VARS(use_scripts_autoexec_check); /* The user can set this in the UI. */
   op->customdata = nullptr;
 
+#ifdef __EMSCRIPTEN__
+  EM_ASM({
+    if (typeof window !== 'undefined' && window.__blenderTriggerOpenDialog) {
+      window.__blenderTriggerOpenDialog();
+    }
+  });
+  return OPERATOR_FINISHED;
+#else
   WM_event_add_fileselect(C, op);
 
   return OPERATOR_RUNNING_MODAL;
+#endif
 }
 
 static wmOperatorStatus wm_open_mainfile__open(bContext *C, wmOperator *op)
@@ -4080,6 +4089,8 @@ static void save_set_filepath(bContext *C, wmOperator *op)
   }
 }
 
+static wmOperatorStatus wm_save_as_mainfile_exec(bContext *C, wmOperator *op);
+
 static wmOperatorStatus wm_save_as_mainfile_invoke(bContext *C,
                                                    wmOperator *op,
                                                    const wmEvent * /*event*/)
@@ -4103,9 +4114,30 @@ static wmOperatorStatus wm_save_as_mainfile_invoke(bContext *C,
     RNA_property_boolean_set(op->ptr, prop, (U.flag & USER_RELPATHS));
   }
 
+#ifdef __EMSCRIPTEN__
+  {
+    BLI_dir_create_recursive("/tmp");
+    const char *cur_path = BKE_main_blendfile_path(CTX_data_main(C));
+    char web_path[FILE_MAX];
+    if (cur_path && cur_path[0] != '\0') {
+      SNPRINTF(web_path, "/tmp/%s", BLI_path_basename(cur_path));
+    }
+    else {
+      STRNCPY(web_path, "/tmp/untitled.blend");
+    }
+    RNA_string_set(op->ptr, "filepath", web_path);
+    EM_ASM({
+      if (typeof window !== 'undefined') {
+        window.__blenderNextSaveAs = true;
+      }
+    });
+    return wm_save_as_mainfile_exec(C, op);
+  }
+#else
   WM_event_add_fileselect(C, op);
 
   return OPERATOR_RUNNING_MODAL;
+#endif
 }
 
 /* Function used for #WM_OT_save_mainfile too. */
@@ -4379,8 +4411,14 @@ static wmOperatorStatus wm_save_mainfile_invoke(bContext *C,
     }
   }
   else {
+#ifdef __EMSCRIPTEN__
+    BLI_dir_create_recursive("/tmp");
+    RNA_string_set(op->ptr, "filepath", "/tmp/untitled.blend");
+    ret = wm_save_as_mainfile_exec(C, op);
+#else
     WM_event_add_fileselect(C, op);
     ret = OPERATOR_RUNNING_MODAL;
+#endif
   }
 
   return ret;
