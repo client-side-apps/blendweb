@@ -190,7 +190,7 @@ Build \"BlendThumb.dll\" helper for Windows explorer integration to support extr
 thumbnails from `.blend` files."
     ON
   )
-elseif(UNIX AND NOT APPLE)
+elseif(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
   option(WITH_BLENDER_THUMBNAILER "\
 Build stand-alone \"blender-thumbnailer\" command-line thumbnail extraction utility, \
 intended for use by file-managers to extract PNG images from `.blend` files."
@@ -339,7 +339,7 @@ Enable building Blender against SDL for windowing rather than the native APIs"
 )
 mark_as_advanced(WITH_GHOST_SDL)
 
-if(UNIX AND NOT (APPLE OR HAIKU))
+if(UNIX AND NOT (APPLE OR HAIKU OR EMSCRIPTEN))
   option(WITH_GHOST_X11 "Enable building Blender against X11 for windowing" ON)
   mark_as_advanced(WITH_GHOST_X11)
 
@@ -968,7 +968,7 @@ mark_as_advanced(WITH_TRACY)
 
 
 # OpenGL
-if(NOT APPLE)
+if(NOT APPLE AND NOT EMSCRIPTEN)
   option(WITH_OPENGL_BACKEND "Enable OpenGL support as graphics backend" ON)
   mark_as_advanced(WITH_OPENGL_BACKEND)
 else()
@@ -976,7 +976,7 @@ else()
 endif()
 
 # Vulkan
-if(NOT APPLE)
+if(NOT APPLE AND NOT EMSCRIPTEN)
   option(WITH_VULKAN_BACKEND "Enable Vulkan as graphics backend" ON)
   mark_as_advanced(WITH_VULKAN_BACKEND)
 else()
@@ -992,6 +992,16 @@ else()
   set(WITH_METAL_BACKEND OFF)
 endif()
 
+# WebGPU / Web GHOST (Emscripten)
+if(EMSCRIPTEN)
+  option(WITH_WEBGPU_BACKEND "Enable WebGPU as graphics backend" OFF)
+  option(WITH_GHOST_WEB "Enable Web/HTML5 GHOST windowing backend" OFF)
+  mark_as_advanced(WITH_WEBGPU_BACKEND WITH_GHOST_WEB)
+else()
+  set(WITH_WEBGPU_BACKEND OFF)
+  set(WITH_GHOST_WEB OFF)
+endif()
+
 if(WIN32)
   getDefaultWindowsPrefixBase(CMAKE_GENERIC_PROGRAM_FILES)
   set(CPACK_INSTALL_PREFIX ${CMAKE_GENERIC_PROGRAM_FILES}/)
@@ -1004,7 +1014,7 @@ Ensure string operations on fixed size buffers \
 mark_as_advanced(WITH_STRSIZE_DEBUG)
 
 # Compiler tool-chain.
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
   if((CMAKE_C_COMPILER_ID STREQUAL "GNU") OR (CMAKE_C_COMPILER_ID MATCHES "Clang"))
     option(WITH_LINKER_LLD "Use ld.lld linker which is usually faster than ld.bfd" ON)
     mark_as_advanced(WITH_LINKER_LLD)
@@ -1588,7 +1598,9 @@ endif()
 # - WIN32
 # - APPLE
 
-if(UNIX AND NOT APPLE)
+if(EMSCRIPTEN)
+  include(build_files/cmake/platform/platform_emscripten.cmake)
+elseif(UNIX AND NOT APPLE)
   include(build_files/cmake/platform/platform_unix.cmake)
 elseif(WIN32)
   include(build_files/cmake/platform/platform_win32.cmake)
@@ -1660,6 +1672,10 @@ if(WITH_METAL_BACKEND)
   # No need to add frameworks here, all the ones we need for Metal and
   # Metal-OpenGL Interoperability are already being added by
   # `build_files/cmake/platform/platform_apple.cmake`.
+endif()
+
+if(WITH_WEBGPU_BACKEND)
+  add_definitions(-DWITH_WEBGPU_BACKEND)
 endif()
 
 

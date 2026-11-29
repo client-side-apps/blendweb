@@ -494,9 +494,17 @@ bool GPUShaderBinder::create_gpu_shader(
   }
 
   /* Work around OpenColorIO not supporting latest GLSL yet. */
-  info.define("texture1D", "texture");
-  info.define("texture2D", "texture");
-  info.define("texture3D", "texture");
+  if (GPU_backend_get_type() == GPU_BACKEND_WEBGPU) {
+    /* Use function-like macros so `uniform texture2D ...` declarations stay intact. */
+    info.define("texture1D(s, c)", "texture(s, c)");
+    info.define("texture2D(s, c)", "texture(s, c)");
+    info.define("texture3D(s, c)", "texture(s, c)");
+  }
+  else {
+    info.define("texture1D", "texture");
+    info.define("texture2D", "texture");
+    info.define("texture3D", "texture");
+  }
 
   /* Work around unsupported in keyword in Metal GLSL emulation. */
   if (GPU_backend_get_type() == GPU_BACKEND_METAL) {

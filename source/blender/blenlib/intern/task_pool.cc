@@ -189,6 +189,13 @@ struct TaskPool {
   {
     this->use_threads = BLI_task_scheduler_num_threads() > 1 && type != TASK_POOL_NO_THREADS;
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    /* Without WebAssembly pthreads, std::thread cannot spawn worker threads; run synchronously. */
+    if (this->type == TASK_POOL_BACKGROUND || this->type == TASK_POOL_BACKGROUND_SERIAL) {
+      this->type = TASK_POOL_NO_THREADS;
+    }
+#endif
+
     /* Background task pool uses regular TBB scheduling if available. Only when
      * building without TBB or running with -t 1 do we need to ensure these tasks
      * do not block the main thread. */

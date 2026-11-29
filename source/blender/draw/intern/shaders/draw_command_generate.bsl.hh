@@ -34,32 +34,42 @@ struct GenerateCommand {
   [[push_constant]] bool use_custom_ids;
 
   /* This is only called by the last thread executed over the group's prototype draws. */
-  void write_draw_call(DrawGroup group, uint group_id)
+  void write_draw_call(uint group_id)
   {
-    const bool indexed_draw = group.base_index != -1;
+    const int group_base_index = group_buf[group_id].base_index;
+    const uint group_start = group_buf[group_id].start;
+    const uint group_len = group_buf[group_id].len;
+    const uint group_front_facing_len = group_buf[group_id].front_facing_len;
+    const int group_vertex_len = group_buf[group_id].vertex_len;
+    const int group_vertex_first = group_buf[group_id].vertex_first;
 
-    const uint back_facing_len = group_buf[group_id].back_facing_counter;
-    const uint back_facing_start = group.start * uint(view_len);
-    const uint front_facing_len = group_buf[group_id].front_facing_counter;
-    const uint front_facing_start = (group.start + (group.len - group.front_facing_len)) *
+    const bool indexed_draw = group_base_index != -1;
+
+    /* Atomically read and reset counters so Naga/WGSL atomic struct fields are never accessed
+     * non-atomically. */
+    const uint back_facing_len = atomicExchange(group_buf[group_id].back_facing_counter, 0u);
+    const uint back_facing_start = group_start * uint(view_len);
+    const uint front_facing_len = atomicExchange(group_buf[group_id].front_facing_counter, 0u);
+    const uint front_facing_start = (group_start + (group_len - group_front_facing_len)) *
                                     uint(view_len);
+    atomicExchange(group_buf[group_id].total_counter, 0u);
 
     /* Back-facing command. */
     DrawCommand cmd;
     if (indexed_draw) {
       DrawCommandIndexed cmd_indexed;
-      cmd_indexed.vertex_len = uint(group.vertex_len);
+      cmd_indexed.vertex_len = uint(group_vertex_len);
       cmd_indexed.instance_len = back_facing_len;
-      cmd_indexed.vertex_first = uint(group.vertex_first);
-      cmd_indexed.base_index = uint(group.base_index);
+      cmd_indexed.vertex_first = uint(group_vertex_first);
+      cmd_indexed.base_index = uint(group_base_index);
       cmd_indexed.instance_first = back_facing_start;
       cmd.indexed = cmd_indexed;
     }
     else {
       DrawCommandArray cmd_array;
-      cmd_array.vertex_len = uint(group.vertex_len);
+      cmd_array.vertex_len = uint(group_vertex_len);
       cmd_array.instance_len = back_facing_len;
-      cmd_array.vertex_first = uint(group.vertex_first);
+      cmd_array.vertex_first = uint(group_vertex_first);
       cmd_array.instance_first = back_facing_start;
       cmd.array = cmd_array;
     }
@@ -68,28 +78,22 @@ struct GenerateCommand {
     /* Front-facing command. */
     if (indexed_draw) {
       DrawCommandIndexed cmd_indexed;
-      cmd_indexed.vertex_len = uint(group.vertex_len);
+      cmd_indexed.vertex_len = uint(group_vertex_len);
       cmd_indexed.instance_len = front_facing_len;
-      cmd_indexed.vertex_first = uint(group.vertex_first);
-      cmd_indexed.base_index = uint(group.base_index);
+      cmd_indexed.vertex_first = uint(group_vertex_first);
+      cmd_indexed.base_index = uint(group_base_index);
       cmd_indexed.instance_first = front_facing_start;
       cmd.indexed = cmd_indexed;
     }
     else {
       DrawCommandArray cmd_array;
-      cmd_array.vertex_len = uint(group.vertex_len);
+      cmd_array.vertex_len = uint(group_vertex_len);
       cmd_array.instance_len = front_facing_len;
-      cmd_array.vertex_first = uint(group.vertex_first);
+      cmd_array.vertex_first = uint(group_vertex_first);
       cmd_array.instance_first = front_facing_start;
       cmd.array = cmd_array;
     }
     command_buf[group_id * 2 + 1] = cmd;
-
-    /* Reset the counters for a next command gen dispatch. Avoids re-sending the whole data just
-     * for this purpose. Only the last thread will execute this so it is thread-safe. */
-    group_buf[group_id].front_facing_counter = 0u;
-    group_buf[group_id].back_facing_counter = 0u;
-    group_buf[group_id].total_counter = 0u;
   }
 };
 
@@ -126,33 +130,35 @@ void command_gen([[resource_table]] GenerateCommand &srt,
   }
   bool is_visible = visible_instance_len > 0;
 
-  DrawGroup group = srt.group_buf[group_id];
+  const uint group_len = srt.group_buf[group_id].len;
+  const uint group_front_facing_len = srt.group_buf[group_id].front_facing_len;
+  const uint group_start = srt.group_buf[group_id].start;
 
   if (!is_visible) {
     /* Skip the draw but still count towards the completion. */
     uint group_count = atomicAddAndGet(srt.group_buf[group_id].total_counter, proto.instance_len);
-    if (group_count == group.len) {
-      srt.write_draw_call(group, group_id);
+    if (group_count == group_len) {
+      srt.write_draw_call(group_id);
     }
     return;
   }
 
-  uint back_facing_len = (group.len - group.front_facing_len) * uint(srt.view_len);
-  uint dst_index = group.start * uint(srt.view_len);
+  uint back_facing_len = (group_len - group_front_facing_len) * uint(srt.view_len);
+  uint dst_index = group_start * uint(srt.view_len);
   if (is_inverted) {
     uint offset = atomicAdd(srt.group_buf[group_id].back_facing_counter, visible_instance_len);
     dst_index += offset;
     uint group_count = atomicAddAndGet(srt.group_buf[group_id].total_counter, proto.instance_len);
-    if (group_count == group.len) {
-      srt.write_draw_call(group, group_id);
+    if (group_count == group_len) {
+      srt.write_draw_call(group_id);
     }
   }
   else {
     uint offset = atomicAdd(srt.group_buf[group_id].front_facing_counter, visible_instance_len);
     dst_index += back_facing_len + offset;
     uint group_count = atomicAddAndGet(srt.group_buf[group_id].total_counter, proto.instance_len);
-    if (group_count == group.len) {
-      srt.write_draw_call(group, group_id);
+    if (group_count == group_len) {
+      srt.write_draw_call(group_id);
     }
   }
 

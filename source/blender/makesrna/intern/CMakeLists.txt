@@ -422,6 +422,14 @@ target_link_libraries(makesrna PRIVATE bf::dependencies::optional::openvdb)
 target_link_libraries(makesrna PRIVATE bf::dependencies::optional::tbb)
 target_link_libraries(makesrna PRIVATE bf::dependencies::pthreads)
 target_link_libraries(makesrna PRIVATE bf::dependencies::fmt)
+if(EMSCRIPTEN)
+  target_link_options(makesrna PRIVATE
+    -sNODERAWFS=1
+    -sALLOW_MEMORY_GROWTH=1
+    -sEXIT_RUNTIME=1
+    -sSTACK_SIZE=8388608
+  )
+endif()
 
 # Output `rna_*_gen.cc`.
 # NOTE: (Linux only): with crashes try add this after COMMAND:
@@ -430,6 +438,7 @@ add_custom_command(
   OUTPUT ${GENSRC}
   COMMAND
     ${CMAKE_COMMAND} -E env ${PLATFORM_ENV_BUILD}
+    ${CMAKE_CROSSCOMPILING_EMULATOR}
     "$<TARGET_FILE:makesrna>"
     ${CMAKE_SOURCE_DIR}/source/blender/makesdna/
     ${CMAKE_CURRENT_BINARY_DIR}/

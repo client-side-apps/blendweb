@@ -261,10 +261,19 @@ eExprPyLike_EvalStatus BLI_expr_pylike_eval(ExprPyLike_Parsed *expr,
   *r_result = stack[0];
 
   /* Detect floating point evaluation errors. */
+#if defined(FE_DIVBYZERO) && defined(FE_INVALID)
   int flags = fetestexcept(FE_DIVBYZERO | FE_INVALID);
   if (flags) {
     return (flags & FE_INVALID) ? EXPR_PYLIKE_MATH_ERROR : EXPR_PYLIKE_DIV_BY_ZERO;
   }
+#else
+  if (std::isnan(*r_result)) {
+    return EXPR_PYLIKE_MATH_ERROR;
+  }
+  if (std::isinf(*r_result)) {
+    return EXPR_PYLIKE_DIV_BY_ZERO;
+  }
+#endif
 
   return EXPR_PYLIKE_SUCCESS;
 }
@@ -545,6 +554,14 @@ static bool parse_add_func(ExprParseState *state,
 
   feclearexcept(FE_ALL_EXCEPT);
 
+#if defined(FE_DIVBYZERO) && defined(FE_INVALID)
+  const auto is_valid_fp_result = [](double /*val*/) {
+    return fetestexcept(FE_DIVBYZERO | FE_INVALID) == 0;
+  };
+#else
+  const auto is_valid_fp_result = [](double val) { return std::isfinite(val); };
+#endif
+
   if (std::holds_alternative<UnaryOpFunc>(funcptr)) {
     UnaryOpFunc func = std::get<UnaryOpFunc>(funcptr);
 
@@ -553,7 +570,7 @@ static bool parse_add_func(ExprParseState *state,
        * see D6012 for details. */
       volatile double result = func(prev_ops[-1].arg.dval);
 
-      if (fetestexcept(FE_DIVBYZERO | FE_INVALID) == 0) {
+      if (is_valid_fp_result(result)) {
         prev_ops[-1].arg.dval = result;
         return true;
       }
@@ -570,7 +587,7 @@ static bool parse_add_func(ExprParseState *state,
        * see D6012 for details. */
       volatile double result = func(prev_ops[-2].arg.dval, prev_ops[-1].arg.dval);
 
-      if (fetestexcept(FE_DIVBYZERO | FE_INVALID) == 0) {
+      if (is_valid_fp_result(result)) {
         prev_ops[-2].arg.dval = result;
         state->ops.resize(state->ops.size() - 1);
         state->stack_ptr--;
@@ -591,7 +608,7 @@ static bool parse_add_func(ExprParseState *state,
       volatile double result = func(
           prev_ops[-3].arg.dval, prev_ops[-2].arg.dval, prev_ops[-1].arg.dval);
 
-      if (fetestexcept(FE_DIVBYZERO | FE_INVALID) == 0) {
+      if (is_valid_fp_result(result)) {
         prev_ops[-3].arg.dval = result;
         state->ops.resize(state->ops.size() - 2);
         state->stack_ptr -= 2;

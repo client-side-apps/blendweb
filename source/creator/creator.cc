@@ -79,6 +79,16 @@
 
 #include "COM_init.hh"
 
+#if defined(__EMSCRIPTEN__) && defined(WITH_WEBGPU_BACKEND)
+#  include "GHOST_WebGPU.hh"
+#  include <exception>
+#  include <string>
+#  include <vector>
+namespace blender {
+void WM_main_emscripten(bContext *C);
+}
+#endif
+
 #include "WM_api.hh"
 
 #include "RNA_define.hh"
@@ -613,6 +623,64 @@ int main(int argc,
     BLI_args_parse(ba, ARG_PASS_SETTINGS_GUI, nullptr, nullptr);
   }
   BLI_args_parse(ba, ARG_PASS_SETTINGS_FORCE, nullptr, nullptr);
+#endif
+
+#if defined(__EMSCRIPTEN__) && defined(WITH_WEBGPU_BACKEND) && !defined(WITH_PYTHON_MODULE)
+  if (!G.background) {
+    struct WebStartupData {
+      bContext *C;
+      std::vector<std::string> argv_storage;
+      std::vector<const char *> argv_ptrs;
+      bArgs *ba;
+      CreatorAtExitData app_init_data;
+    };
+    BKE_blender_atexit_unregister(callback_main_atexit, &app_init_data);
+    auto *startup = new WebStartupData();
+    startup->C = C;
+    startup->ba = ba;
+    startup->app_init_data = app_init_data;
+    startup->argv_storage.reserve(argc);
+    for (int i = 0; i < argc; i++) {
+      startup->argv_storage.emplace_back(argv[i] ? argv[i] : "");
+    }
+    startup->argv_ptrs.reserve(argc);
+    for (const std::string &s : startup->argv_storage) {
+      startup->argv_ptrs.push_back(s.c_str());
+    }
+    GHOST_WebGPU_InitAsync(
+        [](bool success, void *userdata) {
+          auto *st = static_cast<WebStartupData *>(userdata);
+          if (!success) {
+            fprintf(stderr, "[WebGPU] Failed to initialize WebGPU device.\n");
+            delete st;
+            return;
+          }
+          try {
+            printf("[WebGPU] Calling WM_init...\n");
+            fflush(stdout);
+            WM_init(st->C, int(st->argv_ptrs.size()), st->argv_ptrs.data());
+            printf("[WebGPU] WM_init done, parsing final args...\n");
+            fflush(stdout);
+            BLI_args_parse(st->ba, ARG_PASS_FINAL, main_args_handle_load_file, st->C);
+            callback_main_atexit(&st->app_init_data);
+            printf("[WebGPU] Showing splash & starting WM_main...\n");
+            fflush(stdout);
+            WM_init_splash_on_startup(st->C);
+            WM_main_emscripten(st->C);
+          }
+          catch (const std::exception &e) {
+            fprintf(stderr, "[WebGPU] Uncaught C++ std::exception: %s\n", e.what());
+            fflush(stderr);
+          }
+          catch (...) {
+            fprintf(stderr, "[WebGPU] Uncaught unknown C++ exception!\n");
+            fflush(stderr);
+          }
+          delete st;
+        },
+        startup);
+    return 0;
+  }
 #endif
 
   WM_init(C, argc, argv);

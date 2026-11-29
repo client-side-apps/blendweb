@@ -2263,11 +2263,13 @@ void wm_window_events_process(const bContext *C)
 #endif
   GPU_render_end();
 
+#ifndef __EMSCRIPTEN__
   /* Skip sleeping when simulating events so tests don't idle unnecessarily as simulated
    * events are typically generated from a timer that runs in the main loop. */
   if ((has_event == false) && (sleep_us != 0) && !(G.f & G_FLAG_EVENT_SIMULATE)) {
     BLI_time_sleep_precise_us(sleep_us);
   }
+#endif
 }
 
 /** \} */
@@ -2432,6 +2434,12 @@ GHOST_TDrawingContextType wm_ghost_drawing_context_type(const GPUBackendType gpu
     case GPU_BACKEND_METAL:
 #ifdef WITH_METAL_BACKEND
       return GHOST_kDrawingContextTypeMetal;
+#endif
+      BLI_assert_unreachable();
+      return GHOST_kDrawingContextTypeNone;
+    case GPU_BACKEND_WEBGPU:
+#ifdef WITH_WEBGPU_BACKEND
+      return GHOST_kDrawingContextTypeWebGPU;
 #endif
       BLI_assert_unreachable();
       return GHOST_kDrawingContextTypeNone;

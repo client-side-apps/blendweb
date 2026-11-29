@@ -187,7 +187,11 @@ void BLI_threadpool_insert(ListBaseT<ThreadSlot> *threadbase, void *callerdata)
     if (tslot.avail) {
       tslot.avail = 0;
       tslot.callerdata = callerdata;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+      tslot_thread_start(&tslot);
+#else
       pthread_create(&tslot.pthread, nullptr, tslot_thread_start, &tslot);
+#endif
       return;
     }
   }
@@ -198,7 +202,9 @@ void BLI_threadpool_remove(ListBaseT<ThreadSlot> *threadbase, void *callerdata)
 {
   for (ThreadSlot &tslot : *threadbase) {
     if (tslot.callerdata == callerdata) {
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
       pthread_join(tslot.pthread, nullptr);
+#endif
       tslot.callerdata = nullptr;
       tslot.avail = 1;
     }
@@ -211,7 +217,9 @@ void BLI_threadpool_remove_index(ListBaseT<ThreadSlot> *threadbase, int index)
 
   for (ThreadSlot &tslot : *threadbase) {
     if (counter == index && tslot.avail == 0) {
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
       pthread_join(tslot.pthread, nullptr);
+#endif
       tslot.callerdata = nullptr;
       tslot.avail = 1;
       break;
@@ -224,7 +232,9 @@ void BLI_threadpool_clear(ListBaseT<ThreadSlot> *threadbase)
 {
   for (ThreadSlot &tslot : *threadbase) {
     if (tslot.avail == 0) {
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
       pthread_join(tslot.pthread, nullptr);
+#endif
       tslot.callerdata = nullptr;
       tslot.avail = 1;
     }

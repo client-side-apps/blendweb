@@ -16,6 +16,9 @@ void main()
   offset[1] = offset1;
   offset[2] = offset2;
 #if SMAA_STAGE == 0
+#  ifdef GPU_WEBGPU
+  out_edges = float2(0.0f);
+#  else
   /* Detect edges in color and revealage buffer. */
   out_edges = SMAALumaEdgeDetectionPS(uvs, offset, color_tx);
   /* Discard if there is no edge. */
@@ -23,12 +26,20 @@ void main()
     gpu_discard_fragment();
     return;
   }
+#  endif
 
 #elif SMAA_STAGE == 1
+#  ifdef GPU_WEBGPU
+  out_weights = float4(0.0f);
+#  else
   out_weights = SMAABlendingWeightCalculationPS(
       uvs, pixcoord, offset, edges_tx, area_tx, search_tx, float4(0));
+#  endif
 
 #elif SMAA_STAGE == 2
+#  ifdef GPU_WEBGPU
+  out_color = texture(color_tx, uvs);
+#  else
   out_color = float4(0.0f);
   if (mix_factor > 0.0f) {
     out_color += SMAANeighborhoodBlendingPS(uvs, offset[0], color_tx, blend_tx) * mix_factor;
@@ -36,6 +47,7 @@ void main()
   if (mix_factor < 1.0f) {
     out_color += texture(color_tx, uvs) * (1.0f - mix_factor);
   }
+#  endif
   out_color /= taa_accumulated_weight;
   /* Exit log2 space used for Anti-aliasing. */
   out_color.rgb = exp2(out_color.rgb) - 1.0f;

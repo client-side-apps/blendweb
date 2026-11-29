@@ -94,6 +94,14 @@ blender_target_include_dirs(makesdna ${INC})
 blender_target_include_dirs_sys(makesdna ${INC_SYS})
 target_link_libraries(makesdna ${LIB})
 target_link_libraries(makesdna PRIVATE bf::dependencies::pthreads)
+if(EMSCRIPTEN)
+  target_link_options(makesdna PRIVATE
+    -sNODERAWFS=1
+    -sALLOW_MEMORY_GROWTH=1
+    -sEXIT_RUNTIME=1
+    -sSTACK_SIZE=8388608
+  )
+endif()
 
 # Output dna.cc
 add_custom_command(
@@ -105,6 +113,7 @@ add_custom_command(
     ${CMAKE_CURRENT_BINARY_DIR}/dna_verify.cc
   COMMAND
     ${CMAKE_COMMAND} -E env ${PLATFORM_ENV_BUILD}
+    ${CMAKE_CROSSCOMPILING_EMULATOR}
     "$<TARGET_FILE:makesdna>"
     ${CMAKE_CURRENT_BINARY_DIR}/dna.cc
     ${CMAKE_CURRENT_BINARY_DIR}/dna_type_offsets.h

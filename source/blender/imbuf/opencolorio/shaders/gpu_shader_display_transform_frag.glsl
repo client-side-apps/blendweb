@@ -198,7 +198,11 @@ float4 OCIO_ProcessColor(float4 col, float4 col_overlay)
   }
 
   if (parameters.dither > 0.0) {
+#ifdef GPU_WEBGPU
+    uint2 texel = uint2(texCoord_interp.xy * float2(textureSize(image_texture, 0)));
+#else
     uint2 texel = get_pixel_coord(image_texture, texCoord_interp.xy);
+#endif
     col = apply_dither(col, texel);
   }
 #endif

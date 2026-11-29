@@ -591,7 +591,7 @@ class Instance : public DrawEngine {
        * resources. Vulkan: Perform render step between samples to avoid allocation of a high
        * amount of command buffer memory that can eventually result in out-of-memory errors or a
        * TDR when submitted as one large command buffer. */
-      if (ELEM(GPU_backend_get_type(), GPU_BACKEND_METAL, GPU_BACKEND_VULKAN)) {
+      if (ELEM(GPU_backend_get_type(), GPU_BACKEND_METAL, GPU_BACKEND_VULKAN, GPU_BACKEND_WEBGPU)) {
         GPU_flush();
       }
       GPU_render_step();

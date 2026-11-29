@@ -141,7 +141,9 @@ target_link_libraries(bf_deps_png INTERFACE ${PNG_LIBRARIES})
 # Configure OpenImageIO
 
 add_library(bf::dependencies::openimageio ALIAS OpenImageIO::OpenImageIO)
-get_target_property(OPENIMAGEIO_TOOL OpenImageIO::oiiotool LOCATION)
+if(TARGET OpenImageIO::oiiotool)
+  get_target_property(OPENIMAGEIO_TOOL OpenImageIO::oiiotool LOCATION)
+endif()
 
 # -----------------------------------------------------------------------------
 # Configure USD
@@ -348,8 +350,10 @@ endif()
 add_library(bf_deps_epoxy INTERFACE)
 add_library(bf::dependencies::epoxy ALIAS bf_deps_epoxy)
 
-target_include_directories(bf_deps_epoxy SYSTEM INTERFACE ${EPOXY_INCLUDE_DIRS})
-target_link_libraries(bf_deps_epoxy INTERFACE ${EPOXY_LIBRARIES})
+if(WITH_OPENGL_BACKEND)
+  target_include_directories(bf_deps_epoxy SYSTEM INTERFACE ${EPOXY_INCLUDE_DIRS})
+  target_link_libraries(bf_deps_epoxy INTERFACE ${EPOXY_LIBRARIES})
+endif()
 
 # -----------------------------------------------------------------------------
 # Configure Gflags

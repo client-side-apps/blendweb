@@ -50,6 +50,9 @@
 #include "wm_draw.hh"
 #include "wm_event_system.hh"
 #include "wm_window.hh"
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
 #ifdef WITH_XR_OPENXR
 #  include "wm_xr.hh"
 #endif
@@ -630,6 +633,25 @@ void wm_close_and_free(bContext *C, wmWindowManager *wm)
   MEM_delete(wm->runtime);
 }
 
+#ifdef __EMSCRIPTEN__
+static void wm_main_step(void *arg)
+{
+  bContext *C = static_cast<bContext *>(arg);
+  wm_window_events_process(C);
+  wm_event_do_handlers(C);
+  wm_event_do_notifiers(C);
+  wm_draw_update(C);
+  PRF_frame_mark;
+}
+
+void WM_main_emscripten(bContext *C)
+{
+  PRF_scope(ProfileCategory::Core);
+  wm_event_do_refresh_wm_and_depsgraph(C);
+  emscripten_set_main_loop_arg(wm_main_step, C, 0, false);
+}
+#endif
+
 void WM_main(bContext *C)
 {
   PRF_scope(ProfileCategory::Core);
@@ -637,6 +659,10 @@ void WM_main(bContext *C)
    * This ensures we don't run operators before the depsgraph has been evaluated. */
   wm_event_do_refresh_wm_and_depsgraph(C);
 
+#ifdef __EMSCRIPTEN__
+  emscripten_set_main_loop_arg(wm_main_step, C, 0, false);
+  return;
+#else
   while (true) {
 
     /* Get events from ghost, handle window events, add to window queues. */
@@ -653,6 +679,7 @@ void WM_main(bContext *C)
 
     PRF_frame_mark;
   }
+#endif
 }
 
 }  // namespace blender

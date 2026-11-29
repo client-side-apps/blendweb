@@ -100,6 +100,15 @@ if(WITH_VULKAN_BACKEND)
   add_definitions(-DWITH_VULKAN_BACKEND)
 endif()
 
+if(WITH_WEBGPU_BACKEND)
+  list(APPEND SRC
+    GHOST_WebGPU.hh
+    intern/GHOST_ContextWGPU.cc
+    intern/GHOST_ContextWGPU.hh
+  )
+  add_definitions(-DWITH_WEBGPU_BACKEND)
+endif()
+
 if(WITH_GHOST_DEBUG)
   list(APPEND SRC
     intern/GHOST_EventPrinter.cc
@@ -139,6 +148,14 @@ list(APPEND SRC
 
 if(WITH_HEADLESS)
   add_definitions(-DWITH_HEADLESS)
+elseif(WITH_GHOST_WEB)
+  list(APPEND SRC
+    intern/GHOST_SystemWeb.cc
+    intern/GHOST_SystemWeb.hh
+    intern/GHOST_WindowWeb.cc
+    intern/GHOST_WindowWeb.hh
+  )
+  add_definitions(-DWITH_GHOST_WEB)
 elseif(WITH_GHOST_SDL)
   list(APPEND SRC
     intern/GHOST_SystemSDL.cc

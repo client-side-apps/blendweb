@@ -14,6 +14,9 @@
 #ifdef WITH_VULKAN_BACKEND
 #  include <functional>
 #endif
+#ifdef WITH_WEBGPU_BACKEND
+#  include "GHOST_WebGPU.hh"
+#endif
 
 /**
  * Interface for GHOST context.
@@ -105,6 +108,10 @@ class GHOST_IContext {
       std::function<void(void)> swap_buffer_acquired_callback,
       std::function<void(GHOST_VulkanOpenXRData *)> openxr_acquire_framebuffer_image_callback,
       std::function<void(GHOST_VulkanOpenXRData *)> openxr_release_framebuffer_image_callback) = 0;
+#endif
+
+#ifdef WITH_WEBGPU_BACKEND
+  virtual GHOST_TSuccess getWebGPUHandles(GHOST_WebGPUHandles &r_handles) = 0;
 #endif
 
   MEM_CXX_CLASS_ALLOC_FUNCS("GHOST:GHOST_IContext")

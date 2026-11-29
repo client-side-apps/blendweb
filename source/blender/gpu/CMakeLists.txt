@@ -10,6 +10,7 @@ set(INC
   opengl
   shader_tool
   vulkan
+  webgpu
   ../makesrna
 
   # For theme color access.
@@ -500,6 +501,38 @@ endif()
 
 if(WITH_METAL_BACKEND)
   list(APPEND SRC ${METAL_SRC})
+endif()
+
+set(WEBGPU_SRC
+  webgpu/wgpu_backend.cc
+  webgpu/wgpu_batch.cc
+  webgpu/wgpu_buffers.cc
+  webgpu/wgpu_context.cc
+  webgpu/wgpu_framebuffer.cc
+  webgpu/wgpu_immediate.cc
+  webgpu/wgpu_shader.cc
+  webgpu/wgpu_shader_interface.cc
+  webgpu/wgpu_state.cc
+  webgpu/wgpu_texture.cc
+
+  webgpu/wgpu_backend.hh
+  webgpu/wgpu_batch.hh
+  webgpu/wgpu_buffers.hh
+  webgpu/wgpu_common.hh
+  webgpu/wgpu_context.hh
+  webgpu/wgpu_framebuffer.hh
+  webgpu/wgpu_immediate.hh
+  webgpu/wgpu_shader.hh
+  webgpu/wgpu_shader_interface.hh
+  webgpu/wgpu_state.hh
+  webgpu/wgpu_stubs.hh
+  webgpu/wgpu_texture.hh
+)
+
+if(WITH_WEBGPU_BACKEND)
+  list(APPEND SRC ${WEBGPU_SRC})
+  list(APPEND INC_SYS "${WASM_SYSROOT}/include")
+  add_definitions(-DWITH_WEBGPU_BACKEND)
 endif()
 
 

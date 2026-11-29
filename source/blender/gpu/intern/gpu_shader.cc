@@ -178,6 +178,9 @@ static void standard_defines(Vector<StringRefNull> &sources)
     case GPU_BACKEND_VULKAN:
       sources.append("#define GPU_VULKAN\n");
       break;
+    case GPU_BACKEND_WEBGPU:
+      sources.append("#define GPU_VULKAN\n#define GPU_WEBGPU\n");
+      break;
     default:
       BLI_assert_msg(false, "Invalid GPU Backend Type");
       break;

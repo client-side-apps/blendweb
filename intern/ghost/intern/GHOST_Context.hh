@@ -179,6 +179,13 @@ class GHOST_Context : public GHOST_IContext {
   }
 #endif
 
+#ifdef WITH_WEBGPU_BACKEND
+  GHOST_TSuccess getWebGPUHandles(GHOST_WebGPUHandles & /*r_handles*/) override
+  {
+    return GHOST_kFailure;
+  }
+#endif
+
  protected:
   GHOST_ContextParams context_params_;
 

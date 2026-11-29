@@ -143,7 +143,11 @@ void init()
 
 void init_async()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  std::call_once(recents_init_once, recents_init_impl);
+#else
   std::call_once(recents_init_once, []() { std::thread([]() { recents_init_impl(); }).detach(); });
+#endif
 }
 
 void ensure_init()

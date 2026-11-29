@@ -24,6 +24,8 @@
 #  include "GHOST_SystemWayland.hh"
 #elif defined(WITH_GHOST_SDL)
 #  include "GHOST_SystemSDL.hh"
+#elif defined(WITH_GHOST_WEB)
+#  include "GHOST_SystemWeb.hh"
 #elif defined(WIN32)
 #  include "GHOST_SystemWin32.hh"
 #elif defined(__APPLE__)
@@ -144,6 +146,19 @@ GHOST_TSuccess GHOST_ISystem::createSystem(bool verbose, [[maybe_unused]] bool b
     try {
       CLOG_INFO(&LOG, "Create SDL system");
       system_ = new GHOST_SystemSDL();
+    }
+    catch (const std::runtime_error &e) {
+      if (verbose) {
+        backends_attempted.back().failure_msg = e.what();
+      }
+      delete system_;
+      system_ = nullptr;
+    }
+#elif defined(WITH_GHOST_WEB)
+    backends_attempted.push_back({"WEB"});
+    try {
+      CLOG_INFO(&LOG, "Create Web system");
+      system_ = new GHOST_SystemWeb();
     }
     catch (const std::runtime_error &e) {
       if (verbose) {

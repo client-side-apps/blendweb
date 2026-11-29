@@ -71,6 +71,11 @@ if(WITH_VULKAN_BACKEND)
   add_definitions(-DWITH_VULKAN_BACKEND)
 endif()
 
+if(WITH_WEBGPU_BACKEND)
+  add_definitions(-DWITH_WEBGPU_BACKEND)
+  list(APPEND INC ../../intern/ghost)
+endif()
+
 if(WITH_RENDERDOC)
   add_definitions(-DWITH_RENDERDOC)
 endif()
@@ -342,6 +347,33 @@ if(WITH_PYTHON_MODULE)
 
 else()
   add_executable(blender ${EXETYPE} ${SRC})
+  if(EMSCRIPTEN)
+    if(WITH_WEBGPU_BACKEND)
+      set(_wasm_web_data_dir "${CMAKE_SOURCE_DIR}/.wasm/web_data")
+      target_link_options(blender PRIVATE
+        -O1
+        --use-port=emdawnwebgpu
+        -sALLOW_MEMORY_GROWTH=1
+        -sEXIT_RUNTIME=0
+        -sSTACK_SIZE=16777216
+        -sINITIAL_MEMORY=268435456
+        -sEMULATE_FUNCTION_POINTER_CASTS=1
+        -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS
+        --preload-file "${_wasm_web_data_dir}@/5.4"
+        --profiling-funcs
+      )
+    else()
+      target_link_options(blender PRIVATE
+        -sNODERAWFS=1
+        -sALLOW_MEMORY_GROWTH=1
+        -sEXIT_RUNTIME=1
+        -sSTACK_SIZE=16777216
+        -sINITIAL_MEMORY=134217728
+        -sEMULATE_FUNCTION_POINTER_CASTS=1
+        --profiling-funcs
+      )
+    endif()
+  endif()
   if(WITH_CPU_CHECK)
     # blender_cpu_check *NEEDS* to be linked first, there can be no exceptions
     # to this, this is to ensure this will be the first code to run once the

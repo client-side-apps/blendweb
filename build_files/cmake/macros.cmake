@@ -1106,10 +1106,18 @@ function(data_to_c
   list(APPEND ${list_to_add} ${file_to})
   set(${list_to_add} ${${list_to_add}} PARENT_SCOPE)
 
+  if(DEFINED BLENDER_HOST_DATATOC AND EXISTS "${BLENDER_HOST_DATATOC}")
+    set(_datatoc_cmd "${BLENDER_HOST_DATATOC}")
+    set(_datatoc_dep "")
+  else()
+    set(_datatoc_cmd ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:datatoc>")
+    set(_datatoc_dep datatoc)
+  endif()
+
   add_custom_command(
     OUTPUT ${file_to}
-    COMMAND "$<TARGET_FILE:datatoc>" ${file_from} ${file_to} ${symbol_name_override}
-    DEPENDS ${file_from} datatoc)
+    COMMAND ${_datatoc_cmd} ${file_from} ${file_to} ${symbol_name_override}
+    DEPENDS ${file_from} ${_datatoc_dep})
 
   set_source_files_properties(${file_to} PROPERTIES GENERATED TRUE)
 endfunction()
@@ -1130,10 +1138,18 @@ function(data_to_c_simple
   list(APPEND ${list_to_add} ${file_from})
   set(${list_to_add} ${${list_to_add}} PARENT_SCOPE)
 
+  if(DEFINED BLENDER_HOST_DATATOC AND EXISTS "${BLENDER_HOST_DATATOC}")
+    set(_datatoc_cmd "${BLENDER_HOST_DATATOC}")
+    set(_datatoc_dep "")
+  else()
+    set(_datatoc_cmd ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:datatoc>")
+    set(_datatoc_dep datatoc)
+  endif()
+
   add_custom_command(
     OUTPUT  ${_file_to}
-    COMMAND "$<TARGET_FILE:datatoc>" ${_file_from} ${_file_to}
-    DEPENDS ${_file_from} datatoc)
+    COMMAND ${_datatoc_cmd} ${_file_from} ${_file_to}
+    DEPENDS ${_file_from} ${_datatoc_dep})
 
   set_source_files_properties(${_file_to} PROPERTIES GENERATED TRUE)
 endfunction()
@@ -1166,18 +1182,34 @@ function(glsl_to_c
   list(APPEND ${list_to_add} ${file_from})
   set(${list_to_add} ${${list_to_add}} PARENT_SCOPE)
 
+  if(DEFINED BLENDER_HOST_SHADER_TOOL AND EXISTS "${BLENDER_HOST_SHADER_TOOL}")
+    set(_shader_tool_cmd "${BLENDER_HOST_SHADER_TOOL}")
+    set(_shader_tool_dep "")
+  else()
+    set(_shader_tool_cmd ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:shader_tool>")
+    set(_shader_tool_dep shader_tool)
+  endif()
+
+  if(DEFINED BLENDER_HOST_DATATOC AND EXISTS "${BLENDER_HOST_DATATOC}")
+    set(_datatoc_cmd "${BLENDER_HOST_DATATOC}")
+    set(_datatoc_dep "")
+  else()
+    set(_datatoc_cmd ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:datatoc>")
+    set(_datatoc_dep datatoc)
+  endif()
+
   add_custom_command(
     OUTPUT  ${_file_tmp} ${_file_meta} ${_file_info} ${_file_dep}
     DEPFILE ${_file_dep}
     COMMAND
-      "$<TARGET_FILE:shader_tool>"
+      ${_shader_tool_cmd}
       ${_file_from} ${_file_tmp} ${_file_meta} ${_file_info} ${_file_dep} ${_inc_list}
-    DEPENDS ${_file_from} shader_tool)
+    DEPENDS ${_file_from} ${_shader_tool_dep})
 
   add_custom_command(
     OUTPUT  ${_file_to}
-    COMMAND "$<TARGET_FILE:datatoc>" ${_file_tmp} ${_file_to}
-    DEPENDS ${_file_tmp} datatoc)
+    COMMAND ${_datatoc_cmd} ${_file_tmp} ${_file_to}
+    DEPENDS ${_file_tmp} ${_datatoc_dep})
 
   set_source_files_properties(${_file_tmp} PROPERTIES GENERATED TRUE)
   set_source_files_properties(${_file_to}  PROPERTIES GENERATED TRUE)

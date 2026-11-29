@@ -305,6 +305,10 @@ static PyObject *pygpu_platform_backend_type_get(PyObject * /*self*/)
       backend = "OPENGL";
       break;
     }
+    case GPU_BACKEND_WEBGPU: {
+      backend = "WEBGPU";
+      break;
+    }
     case GPU_BACKEND_ANY:
       break;
   }

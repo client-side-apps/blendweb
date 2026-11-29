@@ -144,7 +144,12 @@ static bool try_handle_error_for_address(const void *address)
   return true;
 }
 
-#ifdef WIN32
+#ifdef __EMSCRIPTEN__
+static bool ensure_mmap_initialized()
+{
+  return true;
+}
+#elif defined(WIN32)
 using MapViewOfFile3Fn = PVOID(WINAPI *)(HANDLE FileMapping,
                                          HANDLE Process,
                                          PVOID BaseAddress,
@@ -386,7 +391,24 @@ BLI_mmap_file *BLI_mmap_open(int fd)
     return nullptr;
   }
 
-#ifndef WIN32
+#ifdef __EMSCRIPTEN__
+  /* Emscripten does not support POSIX mmap/SIGBUS recovery; read file into memory without
+   * mutating the file descriptor offset. */
+  memory = MEM_new_uninitialized(length > 0 ? length : 1, __func__);
+  if (memory == nullptr) {
+    return nullptr;
+  }
+  size_t total_read = 0;
+  while (total_read < length) {
+    const ssize_t n = pread(
+        fd, static_cast<char *>(memory) + total_read, length - total_read, off_t(total_read));
+    if (n <= 0) {
+      MEM_delete_void(memory);
+      return nullptr;
+    }
+    total_read += size_t(n);
+  }
+#elif !defined(WIN32)
   /* Map the given file to memory. */
   memory = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
   if (memory == MAP_FAILED) {
@@ -494,7 +516,9 @@ bool BLI_mmap_any_io_error(const BLI_mmap_file *file)
 void BLI_mmap_free(BLI_mmap_file *file)
 {
   error_handler_remove(file);
-#ifndef WIN32
+#ifdef __EMSCRIPTEN__
+  MEM_delete(file->memory);
+#elif !defined(WIN32)
   munmap(static_cast<void *>(file->memory), file->length);
 #else
   UnmapViewOfFile(file->memory);

@@ -19,7 +19,7 @@ float dither()
                                        float4(P(3.0f), P(11.0f), P(1.0f), P(9.0f)),
                                        float4(P(15.0f), P(7.0f), P(13.0f), P(5.0f))};
 #undef P
-  int2 co = int2(gl_FragCoord.xy) % 4;
+  uint2 co = uint2(gl_FragCoord.xy) & 3u;
   return dither_mat4x4[co.x][co.y];
 }
 
