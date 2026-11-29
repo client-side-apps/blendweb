@@ -151,6 +151,10 @@
 #include "WM_toolsystem.hh"
 #include "WM_types.hh"
 
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
+
 #include "wm.hh"
 #include "wm_event_system.hh"
 #include "wm_files.hh"
@@ -2310,6 +2314,15 @@ static bool wm_file_write(bContext *C,
     if (use_save_as_copy == false) {
       STRNCPY(bmain->filepath, filepath); /* Is guaranteed current file. */
     }
+#ifdef __EMSCRIPTEN__
+    EM_ASM(
+        {
+          if (typeof window !== 'undefined' && window.__onBlenderFileSaved) {
+            window.__onBlenderFileSaved(UTF8ToString($0));
+          }
+        },
+        filepath);
+#endif
 
     SET_FLAG_FROM_TEST(G.fileflags, fileflags & G_FILE_COMPRESS, G_FILE_COMPRESS);
 

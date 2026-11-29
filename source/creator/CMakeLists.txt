@@ -358,7 +358,8 @@ else()
         -sSTACK_SIZE=16777216
         -sINITIAL_MEMORY=268435456
         -sEMULATE_FUNCTION_POINTER_CASTS=1
-        -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS
+        -sEXPORTED_FUNCTIONS=_main,_blender_web_open_blend,_blender_web_save_blend,_blender_web_get_blend_name
+        -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS,UTF8ToString
         --preload-file "${_wasm_web_data_dir}@/5.4"
         --profiling-funcs
       )

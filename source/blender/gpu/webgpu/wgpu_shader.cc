@@ -383,7 +383,8 @@ static int get_location_count(const Type &type)
 static void print_interface(std::ostream &os,
                             const std::string &prefix,
                             const StageInterfaceInfo &iface,
-                            int &location)
+                            int &location,
+                            std::string &copy_code)
 {
   if (iface.instance_name.is_empty()) {
     for (const StageInterfaceInfo::InOut &inout : iface.inouts) {
@@ -393,16 +394,30 @@ static void print_interface(std::ostream &os,
     }
   }
   else {
-    /* Place layout(location) on the interface block header (required by Naga SPIR-V parser)
-     * while keeping per-member flat/smooth/noperspective qualifiers inside the block. */
-    std::string block_name = prefix + "_" + iface.name;
-    os << "layout(location=" << location << ") " << prefix << " " << block_name << " {\n";
+    /* Flatten named interface blocks into top-level layout(location=...) variables paired with a
+     * global struct instance copied in pre_main (fragment) or post_main (vertex). This avoids
+     * Naga's SPIR-V validation error on struct-typed @location entry-point arguments while
+     * keeping per-member interpolation qualifiers intact. */
+    const std::string inst = iface.instance_name;
+    const std::string struct_name = "_wgpu_iface_" + std::string(iface.name) + "_" + inst;
     for (const StageInterfaceInfo::InOut &inout : iface.inouts) {
-      os << "  " << to_glsl_interp(inout.interp) << " " << to_glsl_type(inout.type) << " "
-         << inout.name << ";\n";
+      const std::string var_name = "_wgpu_io_" + inst + "_" + std::string(inout.name);
+      os << "layout(location=" << location << ") " << prefix << " " << to_glsl_interp(inout.interp)
+         << " " << to_glsl_type(inout.type) << " " << var_name << ";\n";
       location += get_location_count(inout.type);
+      if (prefix == "out") {
+        copy_code += "  " + var_name + " = " + inst + "." + std::string(inout.name) + ";\n";
+      }
+      else {
+        copy_code += "  " + inst + "." + std::string(inout.name) + " = " + var_name + ";\n";
+      }
     }
-    os << "} " << iface.instance_name << ";\n";
+    os << "struct " << struct_name << " {\n";
+    for (const StageInterfaceInfo::InOut &inout : iface.inouts) {
+      os << "  " << to_glsl_type(inout.type) << " " << inout.name << ";\n";
+    }
+    os << "};\n";
+    os << struct_name << " " << inst << ";\n";
   }
 }
 
@@ -1179,7 +1194,7 @@ std::string WGPUShader::vertex_interface_declare(const ShaderCreateInfo &info) c
 
   int location = 0;
   for (const StageInterfaceInfo *iface : info.vertex_out_interfaces_) {
-    print_interface(ss, "out", *iface, location);
+    print_interface(ss, "out", *iface, location, post_main);
   }
 
   if (uses_clip_distances) {
@@ -1220,7 +1235,7 @@ std::string WGPUShader::fragment_interface_declare(const ShaderCreateInfo &info)
 
   int location = 0;
   for (const StageInterfaceInfo *iface : info.vertex_out_interfaces_) {
-    print_interface(ss, "in", *iface, location);
+    print_interface(ss, "in", *iface, location, pre_main);
   }
   if (uses_clip_distances) {
     ss << "layout(location=" << location << ") in float wgpu_ClipDistance[6];\n";

@@ -37,6 +37,17 @@ bool has_edge(uint id, float2 uv, uint ref, uint &ref_col, float2 &depth_uv)
   return (id != ref);
 }
 
+#ifdef GPU_WEBGPU
+uint fetch_outline_id(float2 uv)
+{
+  int2 tex_size = textureSize(outline_id_tx, 0);
+  int2 coord = clamp(int2(floor(uv * float2(tex_size))), int2(0), tex_size - int2(1));
+  return texelFetch(outline_id_tx, coord, 0).r;
+}
+#else
+#  define fetch_outline_id(uv) textureLod(outline_id_tx, (uv), 0.0f).r
+#endif
+
 /* A gather4 + check against ref. */
 bool4 gather_edges(float2 uv, uint ref)
 {
@@ -45,10 +56,10 @@ bool4 gather_edges(float2 uv, uint ref)
   ids = textureGather(outline_id_tx, uv);
 #else
   float3 ofs = float3(0.5f, 0.5f, -0.5f) * uniform_buf.size_viewport_inv.xyy;
-  ids.x = textureLod(outline_id_tx, uv - ofs.xz, 0.0f).r;
-  ids.y = textureLod(outline_id_tx, uv + ofs.xy, 0.0f).r;
-  ids.z = textureLod(outline_id_tx, uv + ofs.xz, 0.0f).r;
-  ids.w = textureLod(outline_id_tx, uv - ofs.xy, 0.0f).r;
+  ids.x = fetch_outline_id(uv - ofs.xz);
+  ids.y = fetch_outline_id(uv + ofs.xy);
+  ids.z = fetch_outline_id(uv + ofs.xz);
+  ids.w = fetch_outline_id(uv - ofs.xy);
 #endif
 
   return notEqual(ids, uint4(ref));
@@ -165,7 +176,7 @@ void diag_dir(bool4 edges1, bool4 edges2, float2 &line_start, float2 &line_end)
 void main()
 {
   float2 screen_uv = gl_FragCoord.xy / float2(textureSize(outline_id_tx, 0).xy);
-  uint ref = textureLod(outline_id_tx, screen_uv, 0.0f).r;
+  uint ref = fetch_outline_id(screen_uv);
   uint ref_col = ref;
 
   float2 uvs = gl_FragCoord.xy * uniform_buf.size_viewport_inv;
@@ -192,10 +203,10 @@ void main()
     ids.yw = textureGather(outline_id_tx, uvs - ofs.xy * 0.5f).xz;
   }
 #else
-  ids.x = textureLod(outline_id_tx, uvs + ofs.xz, 0.0f).r;
-  ids.y = textureLod(outline_id_tx, uvs - ofs.xz, 0.0f).r;
-  ids.z = textureLod(outline_id_tx, uvs + ofs.zy, 0.0f).r;
-  ids.w = textureLod(outline_id_tx, uvs - ofs.zy, 0.0f).r;
+  ids.x = fetch_outline_id(uvs + ofs.xz);
+  ids.y = fetch_outline_id(uvs - ofs.xz);
+  ids.z = fetch_outline_id(uvs + ofs.zy);
+  ids.w = fetch_outline_id(uvs - ofs.zy);
 #endif
 
   bool has_edge_pos_x = has_edge(ids.x, uvs + ofs.xz, ref, ref_col, depth_uv);
@@ -211,10 +222,10 @@ void main()
       ids.z = tmp3.y;
       ids.w = tmp4.y;
 #else
-      ids.x = textureLod(outline_id_tx, uvs + 2.0f * ofs.xz, 0.0f).r;
-      ids.y = textureLod(outline_id_tx, uvs - 2.0f * ofs.xz, 0.0f).r;
-      ids.z = textureLod(outline_id_tx, uvs + 2.0f * ofs.zy, 0.0f).r;
-      ids.w = textureLod(outline_id_tx, uvs - 2.0f * ofs.zy, 0.0f).r;
+      ids.x = fetch_outline_id(uvs + 2.0f * ofs.xz);
+      ids.y = fetch_outline_id(uvs - 2.0f * ofs.xz);
+      ids.z = fetch_outline_id(uvs + 2.0f * ofs.zy);
+      ids.w = fetch_outline_id(uvs - 2.0f * ofs.zy);
 #endif
 
       has_edge_pos_x = has_edge(ids.x, uvs + 2.0f * ofs.xz, ref, ref_col, depth_uv);

@@ -8,14 +8,18 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_kdopbvh.hh"
 #include "BLI_linklist.hh"
 #include "BLI_listbase.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_rect.hh"
 
 #include "BKE_action.hh"
+#include "BKE_bvhutils.hh"
 #include "BKE_context.hh"
 #ifdef WITH_XR_OPENXR
 #  include "BKE_idprop.hh"
@@ -24,8 +28,10 @@
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
+#include "BKE_mesh.hh"
 #include "BKE_modifier.hh"
 #include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 #include "BKE_view3d_runtime.hh"
@@ -34,9 +40,12 @@
 
 #include "UI_resources.hh"
 
+#include "GPU_context.hh"
 #include "GPU_matrix.hh"
 #include "GPU_select.hh"
 #include "GPU_state.hh"
+
+#include "DNA_mesh_types.h"
 
 #include "WM_api.hh"
 
@@ -724,6 +733,201 @@ int view3d_gpu_select_ex(const ViewContext *vc,
     }
     case VIEW3D_SELECT_FILTER_NOP:
       break;
+  }
+
+  /* WebGPU on the browser main thread cannot synchronously stall on GPU->CPU buffer readback.
+   * Perform fast synchronous CPU picking (exact BVH triangle raycast for meshes + screen-space
+   * vertex/bounds/icon projection for box/circle/non-mesh objects) so click-to-select, shift-select,
+   * cycling, box select, and circle select all work immediately. */
+  if (GPU_backend_get_type() == GPU_BACKEND_WEBGPU) {
+    RegionView3D *rv3d = vc->rv3d;
+    const float4x4 persmat(rv3d->persmat);
+    const float2 pick_center(0.5f * float(rect.xmin + rect.xmax),
+                             0.5f * float(rect.ymin + rect.ymax));
+
+    auto project_point = [&](const float3 &p_world, float2 &r_screen, float &r_depth01) -> bool {
+      const float4 clip = persmat * float4(p_world, 1.0f);
+      if (clip.w <= 1e-6f) {
+        return false;
+      }
+      const float3 ndc = clip.xyz() / clip.w;
+      if (ndc.z < -1.0f || ndc.z > 1.0f) {
+        return false;
+      }
+      r_screen.x = (ndc.x * 0.5f + 0.5f) * float(region->winx);
+      r_screen.y = (ndc.y * 0.5f + 0.5f) * float(region->winy);
+      r_depth01 = clamp_f(ndc.z * 0.5f + 0.5f, 0.0f, 1.0f);
+      return true;
+    };
+
+    auto point_in_pick = [&](const float2 &sc, float extra_pad, float &r_dist_px) -> bool {
+      if (select_shape == eV3DSelectShape::CIRCLE && select_radius > 0) {
+        const float d = math::distance(sc, pick_center);
+        if (d <= float(select_radius) + extra_pad) {
+          r_dist_px = d;
+          return true;
+        }
+        return false;
+      }
+      if (sc.x >= float(rect.xmin) - extra_pad && sc.x <= float(rect.xmax) + extra_pad &&
+          sc.y >= float(rect.ymin) - extra_pad && sc.y <= float(rect.ymax) + extra_pad)
+      {
+        r_dist_px = math::distance(sc, pick_center);
+        return true;
+      }
+      return false;
+    };
+
+    float ray_start[3] = {0.0f, 0.0f, 0.0f};
+    float ray_normal[3] = {0.0f, 0.0f, -1.0f};
+    const bool has_ray = ED_view3d_win_to_ray_clipped(
+        depsgraph, region, v3d, pick_center, ray_start, ray_normal, true);
+
+    Vector<GPUSelectResult> local_hits;
+    ListBaseT<Base> *object_bases = BKE_view_layer_object_bases_get(vc->view_layer);
+    for (Base &base : *object_bases) {
+      if (!BASE_SELECTABLE(v3d, &base)) {
+        continue;
+      }
+      Object *ob_orig = base.object;
+      if (!ob_orig) {
+        continue;
+      }
+      Object *ob_eval = DEG_get_evaluated(depsgraph, ob_orig);
+      if (!ob_eval) {
+        ob_eval = ob_orig;
+      }
+      if (object_filter.fn && !object_filter.fn(ob_eval, object_filter.user_data)) {
+        continue;
+      }
+
+      bool hit = false;
+      float best_depth = 1.0f;
+      float best_dist_px = 255.0f;
+      const float4x4 obmat = ob_eval->object_to_world();
+
+      auto try_world_point = [&](const float3 &pw, float extra_pad) {
+        float2 sc;
+        float d01;
+        float dpx;
+        if (project_point(pw, sc, d01) && point_in_pick(sc, extra_pad, dpx)) {
+          if (!hit || d01 < best_depth) {
+            hit = true;
+            best_depth = d01;
+            best_dist_px = dpx;
+          }
+        }
+      };
+
+      if (ob_eval->type == OB_MESH) {
+        const Mesh *mesh = BKE_object_get_evaluated_mesh(ob_eval);
+        if (!mesh && ob_eval->data) {
+          mesh = id_cast<const Mesh *>(ob_eval->data);
+        }
+        if (mesh) {
+          /* 1. Exact BVH triangle raycast from pick center. */
+          if (has_ray && mesh->faces_num > 0) {
+            bool invertible = false;
+            const float4x4 inv_mat = math::invert(obmat, invertible);
+            if (invertible) {
+              const float3 r_orig = math::transform_point(inv_mat, float3(ray_start));
+              float3 r_dir = math::transform_direction(inv_mat, float3(ray_normal));
+              const float r_len = math::length(r_dir);
+              if (r_len > 1e-8f) {
+                r_dir /= r_len;
+                bke::BVHTreeFromMesh treedata = mesh->bvh_corner_tris();
+                if (treedata.tree != nullptr) {
+                  BVHTreeRayHit rhit{};
+                  rhit.index = -1;
+                  rhit.dist = BVH_RAYCAST_DIST_MAX;
+                  if (BLI_bvhtree_ray_cast(treedata.tree,
+                                           r_orig,
+                                           r_dir,
+                                           0.0f,
+                                           &rhit,
+                                           treedata.raycast_callback,
+                                           &treedata) != -1)
+                  {
+                    const float3 hit_world = math::transform_point(obmat, float3(rhit.co));
+                    float2 sc;
+                    float d01;
+                    if (project_point(hit_world, sc, d01)) {
+                      hit = true;
+                      best_depth = d01;
+                      best_dist_px = 0.0f;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          /* 2. Vertex projection for box/circle selection and near-edge clicks. */
+          if (!hit) {
+            const Span<float3> verts = mesh->vert_positions();
+            const int64_t step = std::max<int64_t>(1, verts.size() / 4096);
+            for (int64_t i = 0; i < verts.size(); i += step) {
+              try_world_point(math::transform_point(obmat, verts[i]), 0.0f);
+            }
+          }
+        }
+      }
+      else {
+        /* Non-mesh objects (Camera, Light, Empty, Curve, Armature, etc.): test origin,
+         * camera frustum wireframe vertices, and object bounding box corners. */
+        const float icon_pad = (select_mode == VIEW3D_SELECT_ALL) ? 0.0f : 12.0f;
+        try_world_point(obmat.location(), icon_pad);
+        if (ob_eval->type == OB_CAMERA && ob_eval->data) {
+          const Camera *cam = id_cast<const Camera *>(ob_eval->data);
+          const float ds = cam->drawsize > 0.0f ? cam->drawsize : 1.0f;
+          const float3 cam_pts[5] = {
+              float3(0.0f, 0.0f, 0.0f),
+              float3(-0.5f * ds, -0.35f * ds, -ds),
+              float3(0.5f * ds, -0.35f * ds, -ds),
+              float3(0.5f * ds, 0.35f * ds, -ds),
+              float3(-0.5f * ds, 0.35f * ds, -ds),
+          };
+          for (const float3 &p : cam_pts) {
+            try_world_point(math::transform_point(obmat, p), icon_pad);
+          }
+        }
+        if (std::optional<Bounds<float3>> bounds = BKE_object_boundbox_get(ob_eval)) {
+          const float3 &mn = bounds->min;
+          const float3 &mx = bounds->max;
+          for (int c = 0; c < 8; c++) {
+            const float3 corner(
+                (c & 1) ? mx.x : mn.x, (c & 2) ? mx.y : mn.y, (c & 4) ? mx.z : mn.z);
+            try_world_point(math::transform_point(obmat, corner), 0.0f);
+          }
+        }
+      }
+
+      if (hit) {
+        uint32_t depth_bits = uint32_t(clamp_f(best_depth, 0.0f, 1.0f) * float(0x00FFFFFFu));
+        if (ob_eval->dtx & OB_DRAW_IN_FRONT) {
+          depth_bits /= 100u;
+        }
+        const uint32_t packed_depth = (depth_bits << 8u) |
+                                      std::min<uint32_t>(uint32_t(best_dist_px), 0xFFu);
+        GPUSelectResult res{};
+        res.id = uint(ob_orig->runtime->select_id);
+        res.depth = packed_depth;
+        if (select_mode == VIEW3D_SELECT_PICK_NEAREST) {
+          if (local_hits.is_empty() || res.depth < local_hits[0].depth) {
+            local_hits = {res};
+          }
+        }
+        else {
+          local_hits.append(res);
+        }
+      }
+    }
+
+    if (!local_hits.is_empty()) {
+      const int old_size = buffer->storage.size();
+      buffer->storage.resize(old_size + local_hits.size());
+      buffer->storage.as_mutable_span().slice(old_size, local_hits.size()).copy_from(local_hits);
+    }
+    return int(local_hits.size());
   }
 
   /* Tools may request depth outside of regular drawing code. */

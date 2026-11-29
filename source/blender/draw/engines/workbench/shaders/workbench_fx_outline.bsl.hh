@@ -29,15 +29,33 @@ void frag([[resource_table]] const Outlines &srt,
           [[frag_coord]] const float4 frag_co,
           [[out]] FragOut &frag_out)
 {
-  float2 uv = frag_co.xy / float2(textureSize(srt.object_id_buffer, 0));
+  int2 tex_size = textureSize(srt.object_id_buffer, 0);
+  int2 max_co = tex_size - int2(1);
+  float2 tex_size_f = float2(tex_size);
+  float2 uv = frag_co.xy / tex_size_f;
 
   float3 offset = float3(srt.world_data.viewport_size_inv, 0.0f) * srt.world_data.ui_scale;
 
-  uint center_id = texture(srt.object_id_buffer, uv).r;
-  uint4 adjacent_ids = uint4(texture(srt.object_id_buffer, uv + offset.zy).r,
-                             texture(srt.object_id_buffer, uv - offset.zy).r,
-                             texture(srt.object_id_buffer, uv + offset.xz).r,
-                             texture(srt.object_id_buffer, uv - offset.xz).r);
+  uint center_id = texelFetch(
+                       srt.object_id_buffer, clamp(int2(floor(uv * tex_size_f)), int2(0), max_co), 0)
+                       .r;
+  uint4 adjacent_ids = uint4(
+      texelFetch(srt.object_id_buffer,
+                 clamp(int2(floor((uv + offset.zy) * tex_size_f)), int2(0), max_co),
+                 0)
+          .r,
+      texelFetch(srt.object_id_buffer,
+                 clamp(int2(floor((uv - offset.zy) * tex_size_f)), int2(0), max_co),
+                 0)
+          .r,
+      texelFetch(srt.object_id_buffer,
+                 clamp(int2(floor((uv + offset.xz) * tex_size_f)), int2(0), max_co),
+                 0)
+          .r,
+      texelFetch(srt.object_id_buffer,
+                 clamp(int2(floor((uv - offset.xz) * tex_size_f)), int2(0), max_co),
+                 0)
+          .r);
 
   float outline_opacity = 1.0f - dot(float4(equal(uint4(center_id), adjacent_ids)), float4(0.25f));
 

@@ -87,7 +87,11 @@ bool use_level_offset(uint grid_flag)
 
 void main()
 {
+#ifdef GPU_WEBGPU
+  gl_Position = float4(2.0f, 2.0f, 2.0f, 1.0f); /* Discard by default (outside clip volume). */
+#else
   gl_Position = float4(NAN_FLT); /* Discard by default. */
+#endif
   LineData line = flag_test(grid_flag, SHOW_GRID) ? decode_grid_data(gl_VertexID) :
                                                     decode_axis_data(gl_VertexID);
 

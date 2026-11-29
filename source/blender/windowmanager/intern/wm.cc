@@ -52,6 +52,9 @@
 #include "wm_window.hh"
 #ifdef __EMSCRIPTEN__
 #  include <emscripten.h>
+#  include <string>
+#  include "BLO_writefile.hh"
+#  include "ED_util.hh"
 #endif
 #ifdef WITH_XR_OPENXR
 #  include "wm_xr.hh"
@@ -634,9 +637,86 @@ void wm_close_and_free(bContext *C, wmWindowManager *wm)
 }
 
 #ifdef __EMSCRIPTEN__
+static bContext *g_emscripten_ctx = nullptr;
+static std::string g_pending_open_blend;
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE int blender_web_open_blend(const char *vfs_path)
+{
+  if (!g_emscripten_ctx || !vfs_path || vfs_path[0] == '\0') {
+    return 0;
+  }
+  g_pending_open_blend = vfs_path;
+  return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE int blender_web_save_blend(const char *vfs_path)
+{
+  if (!g_emscripten_ctx || !vfs_path || vfs_path[0] == '\0') {
+    return 0;
+  }
+  Main *bmain = CTX_data_main(g_emscripten_ctx);
+  if (!bmain) {
+    return 0;
+  }
+  ED_editors_flush_edits(bmain);
+
+  ReportList reports;
+  BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
+
+  BlendFileWriteParams params{};
+  params.remap_mode = BLO_WRITE_PATH_REMAP_NONE;
+  params.use_save_versions = false;
+  params.use_save_as_copy = true;
+  params.thumb = nullptr;
+
+  const bool ok = BLO_write_file(bmain, vfs_path, G_FILE_COMPRESS, &params, &reports);
+  if (!ok) {
+    BKE_reports_print(&reports, RPT_ERROR);
+  }
+  BKE_reports_free(&reports);
+  return ok ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE const char *blender_web_get_blend_name()
+{
+  if (!g_emscripten_ctx) {
+    return "";
+  }
+  Main *bmain = CTX_data_main(g_emscripten_ctx);
+  return (bmain && bmain->filepath[0] != '\0') ? bmain->filepath : "";
+}
+
+}  // extern "C"
+
 static void wm_main_step(void *arg)
 {
   bContext *C = static_cast<bContext *>(arg);
+  if (!g_pending_open_blend.empty()) {
+    std::string path = std::move(g_pending_open_blend);
+    g_pending_open_blend.clear();
+    wmWindowManager *wm = CTX_wm_manager(C);
+    if (wm && wm->windows.first()) {
+      CTX_wm_window_set(C, wm->windows.first());
+    }
+    ReportList reports;
+    BKE_reports_init(&reports, RPT_STORE | RPT_PRINT_HANDLED_BY_OWNER);
+    const bool ok = WM_file_read(C, path.c_str(), false, &reports);
+    if (!ok) {
+      BKE_reports_print(&reports, RPT_ERROR);
+    }
+    BKE_reports_free(&reports);
+    wm_event_do_refresh_wm_and_depsgraph(C);
+    EM_ASM(
+        {
+          if (typeof window !== 'undefined' && window.__onBlenderFileOpened) {
+            window.__onBlenderFileOpened(UTF8ToString($0), $1 !== 0);
+          }
+        },
+        path.c_str(),
+        ok ? 1 : 0);
+  }
   wm_window_events_process(C);
   wm_event_do_handlers(C);
   wm_event_do_notifiers(C);
@@ -647,6 +727,7 @@ static void wm_main_step(void *arg)
 void WM_main_emscripten(bContext *C)
 {
   PRF_scope(ProfileCategory::Core);
+  g_emscripten_ctx = C;
   wm_event_do_refresh_wm_and_depsgraph(C);
   emscripten_set_main_loop_arg(wm_main_step, C, 0, false);
 }
