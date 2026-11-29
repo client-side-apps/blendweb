@@ -11,13 +11,46 @@
 #include "GHOST_EventButton.hh"
 #include "GHOST_EventCursor.hh"
 #include "GHOST_EventKey.hh"
+#include "GHOST_EventTrackpad.hh"
 #include "GHOST_EventWheel.hh"
 #include "GHOST_TimerManager.hh"
 #include "GHOST_WindowManager.hh"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <emscripten.h>
 #include <emscripten/html5.h>
+
+EM_JS(void, ghost_web_install_pen_bridge, (float *pen_state_ptr), {
+  const canvas = document.getElementById('canvas');
+  if (!canvas || canvas._ghostPenBridgeInstalled) return;
+  canvas._ghostPenBridgeInstalled = true;
+  const baseIdx = pen_state_ptr >> 2;
+  const writePen = (e) => {
+    if (e.pointerType === 'pen') {
+      const isEraser = (e.buttons & 32) !== 0;
+      HEAPF32[baseIdx + 0] = isEraser ? 2.0 : 1.0;
+      HEAPF32[baseIdx + 1] = Math.max(0.0, Math.min(1.0, e.pressure || 0.0));
+      HEAPF32[baseIdx + 2] = Math.max(-1.0, Math.min(1.0, (e.tiltX || 0.0) / 90.0));
+      HEAPF32[baseIdx + 3] = Math.max(-1.0, Math.min(1.0, (e.tiltY || 0.0) / 90.0));
+    } else {
+      HEAPF32[baseIdx + 0] = 0.0;
+      HEAPF32[baseIdx + 1] = 1.0;
+      HEAPF32[baseIdx + 2] = 0.0;
+      HEAPF32[baseIdx + 3] = 0.0;
+    }
+  };
+  canvas.addEventListener('pointerdown', writePen, { passive: true });
+  canvas.addEventListener('pointermove', writePen, { passive: true });
+  canvas.addEventListener('pointerup', writePen, { passive: true });
+  canvas.addEventListener('pointerleave', () => {
+    HEAPF32[baseIdx + 0] = 0.0;
+    HEAPF32[baseIdx + 1] = 1.0;
+    HEAPF32[baseIdx + 2] = 0.0;
+    HEAPF32[baseIdx + 3] = 0.0;
+  }, { passive: true });
+});
 
 static GHOST_TKey dom_code_to_ghost_key(const char *code, const char *key)
 {
@@ -79,6 +112,10 @@ GHOST_SystemWeb::~GHOST_SystemWeb()
   emscripten_set_mousedown_callback("#canvas", nullptr, false, nullptr);
   emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, nullptr);
   emscripten_set_wheel_callback("#canvas", nullptr, false, nullptr);
+  emscripten_set_touchstart_callback("#canvas", nullptr, false, nullptr);
+  emscripten_set_touchmove_callback("#canvas", nullptr, false, nullptr);
+  emscripten_set_touchend_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, nullptr);
+  emscripten_set_touchcancel_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, nullptr);
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, nullptr);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, nullptr);
   emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, false, nullptr);
@@ -94,9 +131,14 @@ GHOST_TSuccess GHOST_SystemWeb::init()
   emscripten_set_mousedown_callback("#canvas", this, false, onMouseButton);
   emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, false, onMouseButton);
   emscripten_set_wheel_callback("#canvas", this, false, onWheel);
+  emscripten_set_touchstart_callback("#canvas", this, false, onTouch);
+  emscripten_set_touchmove_callback("#canvas", this, false, onTouch);
+  emscripten_set_touchend_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, false, onTouch);
+  emscripten_set_touchcancel_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, false, onTouch);
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, false, onKey);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, false, onKey);
   emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, false, onResize);
+  ghost_web_install_pen_bridge(pen_state_);
 
   return GHOST_kSuccess;
 }
@@ -105,6 +147,32 @@ bool GHOST_SystemWeb::processEvents(bool /*waitForEvent*/)
 {
   bool any = has_pending_events_;
   has_pending_events_ = false;
+
+  /* Trigger right-click context menu on stationary 1-finger long-press (>= 550 ms). */
+  if (main_window_ && touch_left_down_ && !touch_single_moved_ && !touch_long_press_fired_ &&
+      touch_active_fingers_ == 1)
+  {
+    const double elapsed = emscripten_get_now() - touch_single_start_ms_;
+    if (elapsed >= 550.0) {
+      const uint64_t now_ms = getMilliSeconds();
+      touch_left_down_ = false;
+      touch_long_press_fired_ = true;
+      buttons_.set(GHOST_kButtonMaskLeft, false);
+      pushEvent(std::make_unique<GHOST_EventButton>(
+          now_ms, GHOST_kEventButtonUp, main_window_, GHOST_kButtonMaskLeft, GHOST_TABLET_DATA_NONE));
+      buttons_.set(GHOST_kButtonMaskRight, true);
+      pushEvent(std::make_unique<GHOST_EventButton>(now_ms,
+                                                    GHOST_kEventButtonDown,
+                                                    main_window_,
+                                                    GHOST_kButtonMaskRight,
+                                                    GHOST_TABLET_DATA_NONE));
+      buttons_.set(GHOST_kButtonMaskRight, false);
+      pushEvent(std::make_unique<GHOST_EventButton>(
+          now_ms, GHOST_kEventButtonUp, main_window_, GHOST_kButtonMaskRight, GHOST_TABLET_DATA_NONE));
+      any = true;
+    }
+  }
+
   if (getTimerManager()->fireTimers(getMilliSeconds())) {
     any = true;
   }
@@ -260,6 +328,31 @@ void GHOST_SystemWeb::updateModifiers(bool shift, bool ctrl, bool alt, bool meta
   modifiers_.set(GHOST_kModifierKeyLeftOS, meta);
 }
 
+GHOST_TabletData GHOST_SystemWeb::currentTabletData() const
+{
+  const int mode = int(pen_state_[0]);
+  if (mode == 1) {
+    return {GHOST_kTabletModeStylus, pen_state_[1], pen_state_[2], pen_state_[3]};
+  }
+  if (mode == 2) {
+    return {GHOST_kTabletModeEraser, pen_state_[1], pen_state_[2], pen_state_[3]};
+  }
+  return GHOST_TABLET_DATA_NONE;
+}
+
+void GHOST_SystemWeb::releaseTouchPanShift()
+{
+  if (!touch_pan_shift_active_ || !main_window_) {
+    touch_pan_shift_active_ = false;
+    return;
+  }
+  touch_pan_shift_active_ = false;
+  modifiers_.set(GHOST_kModifierKeyLeftShift, false);
+  char utf8[6] = {0};
+  pushEvent(std::make_unique<GHOST_EventKey>(
+      getMilliSeconds(), GHOST_kEventKeyUp, main_window_, GHOST_kKeyLeftShift, false, utf8));
+}
+
 EM_BOOL GHOST_SystemWeb::onMouseMove(int /*eventType*/,
                                      const EmscriptenMouseEvent *e,
                                      void *userData)
@@ -277,7 +370,7 @@ EM_BOOL GHOST_SystemWeb::onMouseMove(int /*eventType*/,
                                                      sys->main_window_,
                                                      sys->cursor_x_,
                                                      sys->cursor_y_,
-                                                     GHOST_TABLET_DATA_NONE));
+                                                     sys->currentTabletData()));
   sys->has_pending_events_ = true;
   return EM_TRUE;
 }
@@ -305,7 +398,7 @@ EM_BOOL GHOST_SystemWeb::onMouseButton(int eventType,
       is_down ? GHOST_kEventButtonDown : GHOST_kEventButtonUp,
       sys->main_window_,
       btn,
-      GHOST_TABLET_DATA_NONE));
+      sys->currentTabletData()));
   sys->has_pending_events_ = true;
   return is_down ? EM_TRUE : EM_FALSE;
 }
@@ -316,12 +409,241 @@ EM_BOOL GHOST_SystemWeb::onWheel(int /*eventType*/, const EmscriptenWheelEvent *
   if (!sys->main_window_) {
     return EM_FALSE;
   }
+  if (e->mouse.ctrlKey && e->deltaY != 0.0) {
+    /* Browser trackpad pinch-to-zoom arrives as a Ctrl+Wheel event. */
+    int32_t mag = int32_t(std::round(-e->deltaY * 1.5));
+    if (mag != 0) {
+      sys->pushEvent(std::make_unique<GHOST_EventTrackpad>(sys->getMilliSeconds(),
+                                                           sys->main_window_,
+                                                           GHOST_kTrackpadEventMagnify,
+                                                           sys->cursor_x_,
+                                                           sys->cursor_y_,
+                                                           mag,
+                                                           0,
+                                                           false));
+      sys->has_pending_events_ = true;
+    }
+    return EM_TRUE;
+  }
   int32_t delta = (e->deltaY < 0.0) ? 1 : ((e->deltaY > 0.0) ? -1 : 0);
   if (delta != 0) {
     sys->pushEvent(std::make_unique<GHOST_EventWheel>(
         sys->getMilliSeconds(), sys->main_window_, GHOST_kEventWheelAxisVertical, delta));
     sys->has_pending_events_ = true;
   }
+  return EM_TRUE;
+}
+
+EM_BOOL GHOST_SystemWeb::onTouch(int eventType, const EmscriptenTouchEvent *e, void *userData)
+{
+  auto *sys = static_cast<GHOST_SystemWeb *>(userData);
+  if (!sys->main_window_) {
+    return EM_FALSE;
+  }
+
+  const bool is_end = (eventType == EMSCRIPTEN_EVENT_TOUCHEND ||
+                       eventType == EMSCRIPTEN_EVENT_TOUCHCANCEL);
+
+  /* touchend/touchcancel are listened on window so drags ending off-canvas still release cleanly;
+   * do not swallow touches that did not start on #canvas (e.g. HTML toolbar buttons). */
+  if (is_end && sys->touch_active_fingers_ == 0 && !sys->touch_left_down_ &&
+      !sys->touch_gesture_active_)
+  {
+    return EM_FALSE;
+  }
+
+  /* Collect currently active touch points (on touchend/touchcancel, Emscripten includes lifted
+   * points with isChanged == true alongside remaining active points with isChanged == false). */
+  const EmscriptenTouchPoint *active[32];
+  int active_count = 0;
+  for (int i = 0; i < e->numTouches && i < 32; i++) {
+    if (is_end && e->touches[i].isChanged) {
+      continue;
+    }
+    active[active_count++] = &e->touches[i];
+  }
+
+  const float dpr = sys->main_window_->getNativePixelSize();
+  const uint64_t now_ms = sys->getMilliSeconds();
+
+  if (active_count == 0) {
+    sys->releaseTouchPanShift();
+    if (sys->touch_left_down_) {
+      sys->touch_left_down_ = false;
+      sys->buttons_.set(GHOST_kButtonMaskLeft, false);
+      sys->pushEvent(std::make_unique<GHOST_EventButton>(now_ms,
+                                                         GHOST_kEventButtonUp,
+                                                         sys->main_window_,
+                                                         GHOST_kButtonMaskLeft,
+                                                         GHOST_TABLET_DATA_NONE));
+    }
+    sys->touch_active_fingers_ = 0;
+    sys->touch_gesture_active_ = false;
+    sys->touch_single_moved_ = false;
+    sys->touch_long_press_fired_ = false;
+    sys->has_pending_events_ = true;
+    return EM_TRUE;
+  }
+
+  if (active_count == 1) {
+    sys->releaseTouchPanShift();
+
+    /* After a multi-finger gesture, ignore remaining single finger until all fingers lift so we
+     * do not accidentally trigger a click when ending an orbit/pinch. */
+    if (sys->touch_gesture_active_) {
+      sys->touch_active_fingers_ = 1;
+      return EM_TRUE;
+    }
+
+    const float fx = float(active[0]->clientX) * dpr;
+    const float fy = float(active[0]->clientY) * dpr;
+    sys->cursor_x_ = int32_t(fx);
+    sys->cursor_y_ = int32_t(fy);
+    sys->updateModifiers(e->shiftKey, e->ctrlKey, e->altKey, e->metaKey);
+
+    if (eventType == EMSCRIPTEN_EVENT_TOUCHSTART && !sys->touch_left_down_) {
+      sys->touch_single_start_ms_ = emscripten_get_now();
+      sys->touch_single_start_x_ = float(active[0]->clientX);
+      sys->touch_single_start_y_ = float(active[0]->clientY);
+      sys->touch_single_moved_ = false;
+      sys->touch_long_press_fired_ = false;
+
+      sys->pushEvent(std::make_unique<GHOST_EventCursor>(now_ms,
+                                                         GHOST_kEventCursorMove,
+                                                         sys->main_window_,
+                                                         sys->cursor_x_,
+                                                         sys->cursor_y_,
+                                                         GHOST_TABLET_DATA_NONE));
+      sys->touch_left_down_ = true;
+      sys->buttons_.set(GHOST_kButtonMaskLeft, true);
+      sys->pushEvent(std::make_unique<GHOST_EventButton>(now_ms,
+                                                         GHOST_kEventButtonDown,
+                                                         sys->main_window_,
+                                                         GHOST_kButtonMaskLeft,
+                                                         GHOST_TABLET_DATA_NONE));
+    }
+    else if (eventType == EMSCRIPTEN_EVENT_TOUCHMOVE && !sys->touch_long_press_fired_) {
+      const float mdx = float(active[0]->clientX) - sys->touch_single_start_x_;
+      const float mdy = float(active[0]->clientY) - sys->touch_single_start_y_;
+      if ((mdx * mdx + mdy * mdy) > 100.0f) {
+        sys->touch_single_moved_ = true;
+      }
+      sys->pushEvent(std::make_unique<GHOST_EventCursor>(now_ms,
+                                                         GHOST_kEventCursorMove,
+                                                         sys->main_window_,
+                                                         sys->cursor_x_,
+                                                         sys->cursor_y_,
+                                                         GHOST_TABLET_DATA_NONE));
+    }
+    sys->touch_active_fingers_ = 1;
+    sys->has_pending_events_ = true;
+    return EM_TRUE;
+  }
+
+  /* Multi-touch gesture (2 fingers = orbit/scroll + pinch zoom; 3+ fingers = Shift+pan). */
+  if (sys->touch_left_down_) {
+    sys->touch_left_down_ = false;
+    sys->buttons_.set(GHOST_kButtonMaskLeft, false);
+    sys->pushEvent(std::make_unique<GHOST_EventButton>(now_ms,
+                                                       GHOST_kEventButtonUp,
+                                                       sys->main_window_,
+                                                       GHOST_kButtonMaskLeft,
+                                                       GHOST_TABLET_DATA_NONE));
+  }
+  sys->touch_gesture_active_ = true;
+  sys->touch_single_moved_ = true;
+
+  const int n_avg = std::min(active_count, 3);
+  float cx = 0.0f;
+  float cy = 0.0f;
+  for (int i = 0; i < n_avg; i++) {
+    cx += float(active[i]->clientX) * dpr;
+    cy += float(active[i]->clientY) * dpr;
+  }
+  cx /= float(n_avg);
+  cy /= float(n_avg);
+
+  const float p0x = float(active[0]->clientX) * dpr;
+  const float p0y = float(active[0]->clientY) * dpr;
+  const float p1x = float(active[1]->clientX) * dpr;
+  const float p1y = float(active[1]->clientY) * dpr;
+  const float dist = std::hypot(p1x - p0x, p1y - p0y);
+
+  sys->cursor_x_ = int32_t(cx);
+  sys->cursor_y_ = int32_t(cy);
+
+  if (active_count >= 3 && !sys->touch_pan_shift_active_) {
+    sys->touch_pan_shift_active_ = true;
+    sys->modifiers_.set(GHOST_kModifierKeyLeftShift, true);
+    char utf8[6] = {0};
+    sys->pushEvent(std::make_unique<GHOST_EventKey>(
+        now_ms, GHOST_kEventKeyDown, sys->main_window_, GHOST_kKeyLeftShift, false, utf8));
+  }
+  else if (active_count < 3 && sys->touch_pan_shift_active_) {
+    sys->releaseTouchPanShift();
+  }
+
+  /* Re-seed centroid & distance whenever finger count changes to prevent sudden jumps. */
+  if (sys->touch_active_fingers_ != active_count || eventType == EMSCRIPTEN_EVENT_TOUCHSTART) {
+    sys->touch_active_fingers_ = active_count;
+    sys->touch_prev_cx_ = cx;
+    sys->touch_prev_cy_ = cy;
+    sys->touch_prev_dist_ = dist;
+    sys->touch_scroll_rem_x_ = 0.0f;
+    sys->touch_scroll_rem_y_ = 0.0f;
+    sys->touch_magnify_rem_ = 0.0f;
+    sys->pushEvent(std::make_unique<GHOST_EventCursor>(now_ms,
+                                                       GHOST_kEventCursorMove,
+                                                       sys->main_window_,
+                                                       sys->cursor_x_,
+                                                       sys->cursor_y_,
+                                                       GHOST_TABLET_DATA_NONE));
+    sys->has_pending_events_ = true;
+    return EM_TRUE;
+  }
+
+  if (eventType == EMSCRIPTEN_EVENT_TOUCHMOVE) {
+    const float dx = (cx - sys->touch_prev_cx_) + sys->touch_scroll_rem_x_;
+    const float dy = (cy - sys->touch_prev_cy_) + sys->touch_scroll_rem_y_;
+    const int32_t whole_dx = int32_t(std::trunc(dx));
+    const int32_t whole_dy = int32_t(std::trunc(dy));
+    sys->touch_scroll_rem_x_ = dx - float(whole_dx);
+    sys->touch_scroll_rem_y_ = dy - float(whole_dy);
+
+    if (whole_dx != 0 || whole_dy != 0) {
+      sys->pushEvent(std::make_unique<GHOST_EventTrackpad>(now_ms,
+                                                           sys->main_window_,
+                                                           GHOST_kTrackpadEventScroll,
+                                                           sys->cursor_x_,
+                                                           sys->cursor_y_,
+                                                           whole_dx,
+                                                           whole_dy,
+                                                           true));
+    }
+
+    if (active_count == 2 && sys->touch_prev_dist_ > 1.0f) {
+      const float scale_delta = (dist - sys->touch_prev_dist_) / std::max(sys->touch_prev_dist_, 40.0f);
+      const float mag_f = scale_delta * 200.0f + sys->touch_magnify_rem_;
+      const int32_t whole_mag = int32_t(std::trunc(mag_f));
+      sys->touch_magnify_rem_ = mag_f - float(whole_mag);
+      if (whole_mag != 0) {
+        sys->pushEvent(std::make_unique<GHOST_EventTrackpad>(now_ms,
+                                                             sys->main_window_,
+                                                             GHOST_kTrackpadEventMagnify,
+                                                             sys->cursor_x_,
+                                                             sys->cursor_y_,
+                                                             whole_mag,
+                                                             0,
+                                                             false));
+      }
+    }
+
+    sys->touch_prev_cx_ = cx;
+    sys->touch_prev_cy_ = cy;
+    sys->touch_prev_dist_ = dist;
+    sys->has_pending_events_ = true;
+  }
+
   return EM_TRUE;
 }
 

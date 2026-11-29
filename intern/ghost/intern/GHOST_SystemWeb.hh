@@ -53,9 +53,12 @@ class GHOST_SystemWeb : public GHOST_System {
   static EM_BOOL onWheel(int eventType, const EmscriptenWheelEvent *e, void *userData);
   static EM_BOOL onKey(int eventType, const EmscriptenKeyboardEvent *e, void *userData);
   static EM_BOOL onResize(int eventType, const EmscriptenUiEvent *e, void *userData);
+  static EM_BOOL onTouch(int eventType, const EmscriptenTouchEvent *e, void *userData);
 
  private:
   void updateModifiers(bool shift, bool ctrl, bool alt, bool meta);
+  void releaseTouchPanShift();
+  GHOST_TabletData currentTabletData() const;
 
   GHOST_WindowWeb *main_window_ = nullptr;
   int32_t cursor_x_ = 0;
@@ -64,4 +67,25 @@ class GHOST_SystemWeb : public GHOST_System {
   GHOST_Buttons buttons_;
   bool has_pending_events_ = false;
   double start_time_ms_ = 0.0;
+
+  /* Touch & multi-touch gesture state. */
+  int touch_active_fingers_ = 0;
+  bool touch_left_down_ = false;
+  bool touch_gesture_active_ = false;
+  bool touch_pan_shift_active_ = false;
+  bool touch_single_moved_ = false;
+  bool touch_long_press_fired_ = false;
+  double touch_single_start_ms_ = 0.0;
+  float touch_single_start_x_ = 0.0f;
+  float touch_single_start_y_ = 0.0f;
+  float touch_prev_cx_ = 0.0f;
+  float touch_prev_cy_ = 0.0f;
+  float touch_prev_dist_ = 0.0f;
+  float touch_scroll_rem_x_ = 0.0f;
+  float touch_scroll_rem_y_ = 0.0f;
+  float touch_magnify_rem_ = 0.0f;
+
+  /* Stylus / pen tablet state updated via DOM PointerEvent bridge:
+   * [0]=mode (0=None,1=Stylus,2=Eraser), [1]=pressure, [2]=xtilt, [3]=ytilt. */
+  float pen_state_[4] = {0.0f, 1.0f, 0.0f, 0.0f};
 };
