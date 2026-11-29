@@ -84,6 +84,7 @@ class WGPUContext : public Context {
     return dummy_buffer_;
   }
   wgpu::TextureView dummy_texture_view(shader::ImageType type);
+  wgpu::TextureView dummy_storage_view(wgpu::TextureFormat fmt, wgpu::TextureViewDimension dim);
   wgpu::Sampler get_sampler(GPUSamplerState state, bool compare, bool filterable);
 
   void blit_texture(wgpu::TextureView src_view,
@@ -140,8 +141,12 @@ class WGPUContext : public Context {
   wgpu::TextureView dummy_view_depth_array_;
   wgpu::Texture dummy_tex_uint_2d_;
   wgpu::TextureView dummy_view_uint_2d_;
+  wgpu::TextureView dummy_view_uint_2d_array_;
   wgpu::Texture dummy_tex_sint_2d_;
   wgpu::TextureView dummy_view_sint_2d_;
+  wgpu::TextureView dummy_view_sint_2d_array_;
+  std::unordered_map<uint64_t, wgpu::Texture> dummy_storage_textures_;
+  std::unordered_map<uint64_t, wgpu::TextureView> dummy_storage_views_;
 
   std::unordered_map<uint64_t, wgpu::Sampler> sampler_cache_;
 

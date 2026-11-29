@@ -289,7 +289,8 @@ struct Film {
     if (scaling_factor > 1) {
       /* We are working in the render pixel region on the film. We use film pixel units. */
 
-      float2 film_coord = 0.5f + float2(texel_film % scaling_factor);
+      int2 rem = texel_film - (texel_film / int2(scaling_factor)) * int2(scaling_factor);
+      float2 film_coord = 0.5f + float2(rem);
       /* Sample position inside the render pixel region. */
       float2 jittered_sample_coord = (0.5f - uniforms.uniform_buf.film.subpixel_offset) *
                                      float(scaling_factor);
@@ -342,22 +343,33 @@ struct Film {
     return uniforms.uniform_buf.film.samples_weight_total;
   }
 
-  void sample_accum(FilmSample samp, int pass_id, int layer, sampler2DArray tex, float4 &accum)
+  float4 texelfetch_combined_as_YCoCg_opacity(int2 texel)
+  {
+    float4 color = texelFetch(combined_tx, texel, 0);
+    /* Convert transmittance to opacity. */
+    color.a = saturate(1.0f - color.a);
+    /* Transform to YCoCg for accumulation. */
+    color.rgb = colorspace::YCoCg_from_scene_linear(color.rgb);
+    return color;
+  }
+
+  void sample_accum_color(FilmSample samp, int pass_id, int layer, float4 &accum)
   {
     if (pass_id < 0 || layer < 0) {
       return;
     }
     float4 value = sample_is_black(samp) ? float4(0.0f) :
-                                           texelFetch(tex, int3(samp.texel, layer), 0);
+                                           texelFetch(rp_color_tx, int3(samp.texel, layer), 0);
     accum += value * samp.weight;
   }
 
-  void sample_accum(FilmSample samp, int pass_id, int layer, sampler2DArray tex, float &accum)
+  void sample_accum_value(FilmSample samp, int pass_id, int layer, float &accum)
   {
     if (pass_id < 0 || layer < 0) {
       return;
     }
-    float value = sample_is_black(samp) ? 0.0f : texelFetch(tex, int3(samp.texel, layer), 0).x;
+    float value = sample_is_black(samp) ? 0.0f :
+                                          texelFetch(rp_value_tx, int3(samp.texel, layer), 0).x;
     accum += value * samp.weight;
   }
 
@@ -388,7 +400,7 @@ struct Film {
     }
     /* Black samples are opaque. */
     float4 color = sample_is_black(samp) ? float4(0.0f, 0.0f, 0.0f, 1.0f) :
-                                           texelfetch_as_YCoCg_opacity(combined_tx, samp.texel);
+                                           texelfetch_combined_as_YCoCg_opacity(samp.texel);
 
     /* Weight by luma to remove fireflies. */
     float weight = luma_weight(uniforms, color.x) * samp.weight;
@@ -397,15 +409,12 @@ struct Film {
     weight_accum += weight;
   }
 
-  void sample_cryptomatte_accum(FilmSample samp,
-                                int layer,
-                                sampler2D tex,
-                                float2 (&crypto_samples)[4])
+  void sample_cryptomatte_accum(FilmSample samp, int layer, float2 (&crypto_samples)[4])
   {
     if (sample_is_black(samp)) {
       return;
     }
-    float hash = texelFetch(tex, samp.texel, 0)[layer];
+    float hash = texelFetch(cryptomatte_tx, samp.texel, 0)[layer];
     /* Find existing entry. */
     for (int i = 0; i < 4; i++) {
       if (crypto_samples[i].x == hash) {
@@ -438,7 +447,7 @@ struct Film {
     float2 crypto_samples[4] = {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)};
     for (int i = 0; i < samples_len; i++) {
       FilmSample src = sample_get(i, texel_film, panoramic_samples);
-      sample_cryptomatte_accum(src, layer_component, cryptomatte_tx, crypto_samples);
+      sample_cryptomatte_accum(src, layer_component, crypto_samples);
     }
     float4 display_color = float4(0.0f);
     for (int i = 0; i < 4; i++) {
@@ -464,7 +473,8 @@ struct Film {
   float distance_load(int2 texel)
   {
     /* Repeat texture coordinates as the weight can be optimized to a small portion of the film. */
-    texel = texel % imageSize(in_weight_img).xy;
+    int2 wsize = imageSize(in_weight_img).xy;
+    texel = texel - (texel / wsize) * wsize;
 
     if (!uniforms.uniform_buf.film.use_history || use_reprojection) {
       return 0.0f;
@@ -475,7 +485,8 @@ struct Film {
   float weight_load(int2 texel)
   {
     /* Repeat texture coordinates as the weight can be optimized to a small portion of the film. */
-    texel = texel % imageSize(in_weight_img).xy;
+    int2 wsize = imageSize(in_weight_img).xy;
+    texel = texel - (texel / wsize) * wsize;
 
     if (!uniforms.uniform_buf.film.use_history || use_reprojection) {
       return 0.0f;
@@ -493,10 +504,18 @@ struct Film {
       return float4(imageLoadFast(value_accum_img, int3(texel_film, display_id)).rrr, 1.0f);
     }
     if (uniforms.uniform_buf.film.display_storage_type == PASS_STORAGE_COLOR) {
+#ifdef GPU_WEBGPU
+      return float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
       return imageLoadFast(color_accum_img, int3(texel_film, display_id));
+#endif
     }
+#ifdef GPU_WEBGPU
+    return float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
     return eevee::cryptomatte::false_color(
         imageLoadFast(cryptomatte.cryptomatte_img, int3(texel_film, display_id)).r);
+#endif
   }
 
   void copy_history(int2 texel_film, float4 &out_color, float &out_depth)
@@ -568,8 +587,8 @@ struct Film {
   float4 sample_catmull_rom(sampler2D color_tx, float2 input_texel)
   {
 
-    float2 center_texel;
-    float2 inter_texel = modf(input_texel, center_texel);
+    float2 center_texel = floor(input_texel);
+    float2 inter_texel = input_texel - center_texel;
     float2 weights[4];
     get_catmull_rom_weights(inter_texel, weights);
 
@@ -638,7 +657,7 @@ struct Film {
     /* First 2 moments. */
     float4 mu1 = float4(0), mu2 = float4(0);
     for (int i = 0; i < 5; i++) {
-      float4 color = texelfetch_as_YCoCg_opacity(combined_tx, texel + plus_offsets[i]);
+      float4 color = texelfetch_combined_as_YCoCg_opacity(texel + plus_offsets[i]);
       mu1 += color;
       mu2 += square(color);
     }
@@ -661,7 +680,7 @@ struct Film {
     min_c = float4(1e16f);
     max_c = float4(-1e16f);
     for (int i = 0; i < 5; i++) {
-      float4 color = texelfetch_as_YCoCg_opacity(combined_tx, texel + plus_offsets[i]);
+      float4 color = texelfetch_combined_as_YCoCg_opacity(texel + plus_offsets[i]);
       min_c = min(min_c, color);
       max_c = max(max_c, color);
     }
@@ -671,7 +690,7 @@ struct Film {
     float4 max_c_3x3 = max_c;
     const int2 corners[4] = {int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1)};
     for (int i = 0; i < 4; i++) {
-      float4 color = texelfetch_as_YCoCg_opacity(combined_tx, texel + corners[i]);
+      float4 color = texelfetch_combined_as_YCoCg_opacity(texel + corners[i]);
       min_c_3x3 = min(min_c_3x3, color);
       max_c_3x3 = max(max_c_3x3, color);
     }
@@ -866,7 +885,10 @@ struct Film {
       return;
     }
 
-    float4 data_film = imageLoadFast(color_accum_img, int3(dst.texel, pass_id));
+    float4 data_film = float4(0.0f);
+#ifndef GPU_WEBGPU
+    data_film = imageLoadFast(color_accum_img, int3(dst.texel, pass_id));
+#endif
 
     color = (data_film * dst.weight + color) * dst.weight_sum_inv;
 
@@ -884,7 +906,10 @@ struct Film {
       return;
     }
 
-    float4 color_film = imageLoadFast(color_accum_img, int3(dst.texel, color_pass_id));
+    float4 color_film = float4(0.0f);
+#ifndef GPU_WEBGPU
+    color_film = imageLoadFast(color_accum_img, int3(dst.texel, color_pass_id));
+#endif
     color = (color_film * dst.weight + color) * dst.weight_sum_inv;
     store_color_ex(dst, color_pass_id, color, display, true);
 
@@ -892,7 +917,10 @@ struct Film {
       return;
     }
 
-    float4 light_film = imageLoadFast(color_accum_img, int3(dst.texel, light_pass_id));
+    float4 light_film = float4(0.0f);
+#ifndef GPU_WEBGPU
+    light_film = imageLoadFast(color_accum_img, int3(dst.texel, light_pass_id));
+#endif
     /* Undivide. */
     light_film *= color_film;
     light = (light_film * dst.weight + light) * dst.weight_sum_inv;
@@ -1101,10 +1129,18 @@ struct Film {
           /* NOP. */
         }
         else if (display_id == normal_id) {
+#ifdef GPU_WEBGPU
+          out_color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
           out_color = imageLoadFast(color_accum_img, int3(texel_film, display_id));
+#endif
         }
         else if (display_id == uni.film.position_id) {
+#ifdef GPU_WEBGPU
+          out_color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
           out_color = imageLoadFast(color_accum_img, int3(texel_film, uni.film.position_id));
+#endif
         }
       }
     }
@@ -1117,26 +1153,18 @@ struct Film {
 
       for (int i = 0; i < samples_len; i++) {
         FilmSample src = sample_get(i, texel_film, panoramic_samples);
-        sample_accum(src,
-                     uni.film.diffuse_color_id,
-                     uni.render_pass.diffuse_color_id,
-                     rp_color_tx,
-                     diffuse_color_accum);
-        sample_accum(src,
-                     uni.film.specular_color_id,
-                     uni.render_pass.specular_color_id,
-                     rp_color_tx,
-                     specular_color_accum);
-        sample_accum(src,
-                     uni.film.diffuse_light_id,
-                     uni.render_pass.diffuse_light_id,
-                     rp_color_tx,
-                     diffuse_light_accum);
-        sample_accum(src,
-                     uni.film.specular_light_id,
-                     uni.render_pass.specular_light_id,
-                     rp_color_tx,
-                     specular_light_accum);
+        sample_accum_color(
+            src, uni.film.diffuse_color_id, uni.render_pass.diffuse_color_id, diffuse_color_accum);
+        sample_accum_color(src,
+                           uni.film.specular_color_id,
+                           uni.render_pass.specular_color_id,
+                           specular_color_accum);
+        sample_accum_color(
+            src, uni.film.diffuse_light_id, uni.render_pass.diffuse_light_id, diffuse_light_accum);
+        sample_accum_color(src,
+                           uni.film.specular_light_id,
+                           uni.render_pass.specular_light_id,
+                           specular_light_accum);
       }
 
       store_color_and_light(dst,
@@ -1163,25 +1191,15 @@ struct Film {
 
       for (int i = 0; i < samples_len; i++) {
         FilmSample src = sample_get(i, texel_film, panoramic_samples);
-        sample_accum(src,
-                     uni.film.volume_light_id,
-                     uni.render_pass.volume_light_id,
-                     rp_color_tx,
-                     volume_light_accum);
-        sample_accum(
-            src, uni.film.emission_id, uni.render_pass.emission_id, rp_color_tx, emission_accum);
-        sample_accum(src,
-                     uni.film.environment_id,
-                     uni.render_pass.environment_id,
-                     rp_color_tx,
-                     environment_accum);
-        sample_accum(
-            src, uni.film.shadow_id, uni.render_pass.shadow_id, rp_value_tx, shadow_accum);
-        sample_accum(src,
-                     uni.film.ambient_occlusion_id,
-                     uni.render_pass.ambient_occlusion_id,
-                     rp_value_tx,
-                     ao_accum);
+        sample_accum_color(
+            src, uni.film.volume_light_id, uni.render_pass.volume_light_id, volume_light_accum);
+        sample_accum_color(
+            src, uni.film.emission_id, uni.render_pass.emission_id, emission_accum);
+        sample_accum_color(
+            src, uni.film.environment_id, uni.render_pass.environment_id, environment_accum);
+        sample_accum_value(src, uni.film.shadow_id, uni.render_pass.shadow_id, shadow_accum);
+        sample_accum_value(
+            src, uni.film.ambient_occlusion_id, uni.render_pass.ambient_occlusion_id, ao_accum);
         sample_accum_mist(src, mist_accum);
       }
       /* Monochrome render passes that have colored outputs. Set alpha to 1. */
@@ -1201,11 +1219,8 @@ struct Film {
 
       for (int i = 0; i < samples_len; i++) {
         FilmSample src = sample_get(i, texel_film, panoramic_samples);
-        sample_accum(src,
-                     uni.film.transparent_id,
-                     uni.render_pass.transparent_id,
-                     rp_color_tx,
-                     transparent_accum);
+        sample_accum_color(
+            src, uni.film.transparent_id, uni.render_pass.transparent_id, transparent_accum);
       }
       /* Alpha stores transmittance for transparent pass. */
       transparent_accum.a = weight_accum - transparent_accum.a;
@@ -1235,26 +1250,22 @@ struct Film {
           }
           denoising_depth_accum += depth * src.weight;
         }
-        sample_accum(src,
-                     uni.film.denoising_normal_id,
-                     uni.render_pass.denoising_normal_id,
-                     rp_color_tx,
-                     denoising_normal_accum);
-        sample_accum(src,
-                     uni.film.denoising_roughness_id,
-                     uni.render_pass.denoising_roughness_id,
-                     rp_value_tx,
-                     denoising_roughness_accum);
-        sample_accum(src,
-                     uni.film.denoising_diffuse_albedo_id,
-                     uni.render_pass.denoising_diffuse_albedo_id,
-                     rp_color_tx,
-                     denoising_diffuse_albedo_accum);
-        sample_accum(src,
-                     uni.film.denoising_specular_albedo_id,
-                     uni.render_pass.denoising_specular_albedo_id,
-                     rp_color_tx,
-                     denoising_specular_albedo_accum);
+        sample_accum_color(src,
+                           uni.film.denoising_normal_id,
+                           uni.render_pass.denoising_normal_id,
+                           denoising_normal_accum);
+        sample_accum_value(src,
+                           uni.film.denoising_roughness_id,
+                           uni.render_pass.denoising_roughness_id,
+                           denoising_roughness_accum);
+        sample_accum_color(src,
+                           uni.film.denoising_diffuse_albedo_id,
+                           uni.render_pass.denoising_diffuse_albedo_id,
+                           denoising_diffuse_albedo_accum);
+        sample_accum_color(src,
+                           uni.film.denoising_specular_albedo_id,
+                           uni.render_pass.denoising_specular_albedo_id,
+                           denoising_specular_albedo_accum);
       }
 
       store_denoising_depth(dst, denoising_depth_accum, out_color);
@@ -1272,7 +1283,7 @@ struct Film {
 
         for (int i = 0; i < samples_len; i++) {
           FilmSample src = sample_get(i, texel_film, panoramic_samples);
-          sample_accum(src, 0, uni.render_pass.color_len + aov, rp_color_tx, aov_accum);
+          sample_accum_color(src, 0, uni.render_pass.color_len + aov, aov_accum);
         }
         store_color(dst, uni.film.aov_color_id + aov, aov_accum, out_color, false);
       }
@@ -1282,7 +1293,7 @@ struct Film {
 
         for (int i = 0; i < samples_len; i++) {
           FilmSample src = sample_get(i, texel_film, panoramic_samples);
-          sample_accum(src, 0, uni.render_pass.value_len + aov, rp_value_tx, aov_accum);
+          sample_accum_value(src, 0, uni.render_pass.value_len + aov, aov_accum);
         }
         store_value(dst, uni.film.aov_value_id + aov, aov_accum, out_color);
       }
@@ -1357,11 +1368,19 @@ void accumulate_or_display_frag([[resource_table]] const FilmDisplay &srt,
       frag_out.color.a = 1.0f;
     }
     else if (uni.uniform_buf.film.display_storage_type == PASS_STORAGE_COLOR) {
+#ifdef GPU_WEBGPU
+      frag_out.color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
       frag_out.color = imageLoadFast(film.color_accum_img, int3(texel_film, film.display_id));
+#endif
     }
     else if (uni.uniform_buf.film.display_storage_type == PASS_STORAGE_CRYPTOMATTE) {
+#ifdef GPU_WEBGPU
+      frag_out.color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
       frag_out.color = cryptomatte::false_color(
           imageLoadFast(cryptomatte.cryptomatte_img, int3(texel_film, film.display_id)).r);
+#endif
     }
     else /* PASS_STORAGE_DENOISING_DEPTH */ {
       frag_out.color.rgb = imageLoadFast(film.denoising_depth_img, texel_film).rrr;
@@ -1404,11 +1423,19 @@ void display_frag([[resource_table]] Film &film,
     frag_out.color.a = 1.0f;
   }
   else if (uni.uniform_buf.film.display_storage_type == PASS_STORAGE_COLOR) {
+#ifdef GPU_WEBGPU
+    frag_out.color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
     frag_out.color = imageLoadFast(film.color_accum_img, int3(texel, film.display_id));
+#endif
   }
   else if (uni.uniform_buf.film.display_storage_type == PASS_STORAGE_CRYPTOMATTE) {
+#ifdef GPU_WEBGPU
+    frag_out.color = float4(0.0f, 0.0f, 0.0f, 1.0f);
+#else
     frag_out.color = cryptomatte::false_color(
         imageLoadFast(cryptomatte.cryptomatte_img, int3(texel, film.display_id)).r);
+#endif
   }
   else /* PASS_STORAGE_DENOISING_DEPTH */ {
     frag_out.color = imageLoadFast(film.denoising_depth_img, texel);

@@ -10,10 +10,21 @@
 #  include "util/windows.h"
 #endif
 
-#include <tbb/concurrent_set.h>
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#  include <set>
+
+CCL_NAMESPACE_BEGIN
+
+template<typename Key, typename Compare = std::less<Key>, typename Allocator = std::allocator<Key>>
+using concurrent_set = std::set<Key, Compare, Allocator>;
+
+CCL_NAMESPACE_END
+#else
+#  include <tbb/concurrent_set.h>
 
 CCL_NAMESPACE_BEGIN
 
 using tbb::concurrent_set;
 
 CCL_NAMESPACE_END
+#endif

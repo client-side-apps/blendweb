@@ -135,7 +135,11 @@ struct Reader {
   float4 fetch_additional_data(int2 texel) const
   {
     const auto &samp = gbuf_normal_tx;
-    return texelFetch(samp, int3(texel, textureSize(samp, 0).z - 1), 0);
+    int last_layer = 1;
+#ifndef GPU_WEBGPU
+    last_layer = textureSize(samp, 0).z - 1;
+#endif
+    return texelFetch(samp, int3(texel, last_layer), 0);
   }
 
   /* Read only one layer from the GBuffer. */

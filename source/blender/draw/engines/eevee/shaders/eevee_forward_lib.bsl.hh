@@ -45,7 +45,7 @@ void forward_lighting_eval(KernelGlobals &kg,
     float3 V = view.world_incident_vector(sd.P);
 
     light::EvalCtx<false> ctx;
-    for (uint i = 0u; i < 3; i++) [[unroll]] {
+    for (int i = 0; i < 3; i++) [[unroll]] {
       if (srt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
         ClosureUndetermined cl = sd.closure_get(pipe, uchar(i)).data;
         ctx.stack.cl[i] = light_eval_context_create(kg.util_tx, BsdfClosure::make(cl), V);
@@ -108,7 +108,7 @@ void forward_lighting_eval(KernelGlobals &kg,
     /* Disable if only rough surfaces. */
     if (pipe.use_reflection) [[static_branch]] {
       /* Get average normal.  */
-      for (uint i = 0u; i < 3; i++) [[unroll]] {
+      for (int i = 0; i < 3; i++) [[unroll]] {
         if (srt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
           ClosureUndetermined cl = sd.closure_get_resolved(pipe, uchar(i), 1.0f);
           average_N += cl.N * cl.weight();
@@ -145,7 +145,7 @@ void forward_lighting_eval(KernelGlobals &kg,
     float3 radiance_direct = float3(0.0f);
     float3 radiance_indirect = float3(0.0f);
 
-    for (uint i = 0u; i < 3; i++) [[unroll]] {
+    for (int i = 0; i < 3; i++) [[unroll]] {
       if (srt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
         ClosureUndetermined cl = sd.closure_get_resolved(pipe, uchar(i), 1.0f);
         if (cl.weight() > CLOSURE_WEIGHT_CUTOFF) {

@@ -20,7 +20,20 @@
 
 /* NOTE: Use tbb/spin_mutex.h instead of util_tbb.h because some of the TBB
  * functionality requires RTTI, which is disabled for OSL kernel. */
-#include <tbb/spin_mutex.h>
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+namespace tbb {
+struct spin_mutex {
+  void lock() {}
+  void unlock() {}
+  bool try_lock()
+  {
+    return true;
+  }
+};
+}  // namespace tbb
+#else
+#  include <tbb/spin_mutex.h>
+#endif
 
 CCL_NAMESPACE_BEGIN
 

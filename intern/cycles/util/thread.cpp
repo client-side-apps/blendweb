@@ -18,7 +18,12 @@ CCL_NAMESPACE_BEGIN
 
 thread::thread(std::function<void()> run_cb) : run_cb_(run_cb), joined_(false)
 {
-#if defined(__APPLE__) || defined(__linux__) && !defined(__GLIBC__)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (run_cb_) {
+    run_cb_();
+  }
+  joined_ = true;
+#elif defined(__APPLE__) || defined(__linux__) && !defined(__GLIBC__)
   /* Set the stack size to 2MB to match GLIBC. The default 512KB on macOS is
    * too small for Embree, and consistent stack size also makes things more
    * predictable in general. */
@@ -48,7 +53,9 @@ void *thread::run(void *arg)
 bool thread::join()
 {
   joined_ = true;
-#if defined(__APPLE__) || defined(__linux__) && !defined(__GLIBC__)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return true;
+#elif defined(__APPLE__) || defined(__linux__) && !defined(__GLIBC__)
   return pthread_join(pthread_id, nullptr) == 0;
 #else
   try {

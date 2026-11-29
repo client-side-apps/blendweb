@@ -72,7 +72,9 @@ static void __cpuid(int data[4], int selector)
 
 string system_cpu_brand_string()
 {
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+  return "WebAssembly CPU";
+#elif defined(__APPLE__)
   /* Get from system on macOS. */
   char modelname[512] = "";
   size_t bufferlen = 512;

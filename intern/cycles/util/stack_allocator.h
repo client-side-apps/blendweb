@@ -24,9 +24,17 @@ template<int SIZE, typename T> class ccl_try_align(16) StackAllocator {
 
   /* Allocator construction/destruction. */
 
+#if defined(__EMSCRIPTEN__) || defined(_LIBCPP_VERSION)
+  /* libc++ std::vector copies allocators into temporary split buffers during reallocation,
+   * which makes inline stack storage inside the allocator dangle and corrupt BVH leaf arrays. */
+  StackAllocator() : pointer_(0), use_stack_(false) {}
+
+  StackAllocator(const StackAllocator & /*unused*/) : pointer_(0), use_stack_(false) {}
+#else
   StackAllocator() : pointer_(0), use_stack_(true) {}
 
   StackAllocator(const StackAllocator & /*unused*/) : pointer_(0), use_stack_(true) {}
+#endif
 
   template<class U>
   StackAllocator(const StackAllocator<SIZE, U> & /*unused*/) : pointer_(0), use_stack_(false)

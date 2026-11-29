@@ -8,6 +8,7 @@
 #include "wgpu_framebuffer.hh"
 #include "wgpu_shader.hh"
 #include "wgpu_state.hh"
+#include "wgpu_texture.hh"
 
 #include "GPU_matrix.hh"
 #include "GPU_shader_shared.hh"
@@ -84,6 +85,8 @@ void WGPUImmediate::end()
 
   WGPUPipelineKey key = {};
   key.state_data = ctx->state_manager->state.data;
+  key.stencil_compare_mask = ctx->state_manager->mutable_state.stencil_compare_mask;
+  key.stencil_write_mask = ctx->state_manager->mutable_state.stencil_write_mask;
   fb->fill_pipeline_formats(key.color_count, key.color_formats, key.depth_format);
 
   WGPUVertexBufferKey vb_key = {};
@@ -195,6 +198,7 @@ void WGPUImmediate::end()
     return;
   }
   pass.SetPipeline(pipeline);
+  pass.SetStencilReference(uint32_t(ctx->state_manager->mutable_state.stencil_reference));
   pass.SetBindGroup(0, bg);
   for (uint32_t i = 0; i < vb_count; i++) {
     pass.SetVertexBuffer(i, vbs[i], vb_offs[i]);

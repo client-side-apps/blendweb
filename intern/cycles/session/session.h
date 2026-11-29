@@ -130,6 +130,12 @@ class Session {
 
   void start();
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  /* Execute one single-threaded interactive viewport render iteration without blocking.
+   * Returns true if work was executed and more rendering remains. */
+  bool step_emscripten();
+#endif
+
   /* When quick cancel is requested path tracing is cancels as soon as possible, without waiting
    * for the buffer to be uniformly sampled. */
   void cancel(bool quick = false);

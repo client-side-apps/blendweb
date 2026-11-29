@@ -39,65 +39,69 @@ struct AmendCtx {
   void eval_directional(TilemapAmend &srt, uint /*index*/, LightData light)
   {
     /* This only works on clip-maps. Cascade have already the same LOD for every tile-maps. */
-    if (light.tilemap_index == LIGHT_NO_SHADOW || light.type != LIGHT_SUN) {
-      return;
-    }
+    const bool is_sun_shadow = (light.tilemap_index != LIGHT_NO_SHADOW && light.type == LIGHT_SUN);
 
     int2 base_offset_neg = light.sun.clipmap_base_offset_neg;
     int2 base_offset_pos = light.sun.clipmap_base_offset_pos;
     /* LOD relative max with respect to clipmap_lod_min. */
-    int lod_max = light.sun.clipmap_lod_max - light.sun.clipmap_lod_min;
-    /* Iterate in reverse. */
-    for (int lod = lod_max; lod >= 0; lod--) {
-      int tilemap_index = light.tilemap_index + lod;
-      uint2 atlas_texel = shadow_tile_coord_in_atlas(uint2(tile_co), tilemap_index);
+    int lod_max = is_sun_shadow ? (light.sun.clipmap_lod_max - light.sun.clipmap_lod_min) : -1;
+    /* Iterate in reverse with a uniform bound so barrier() stays in uniform control flow. */
+    for (int lod = SHADOW_TILEMAP_MAX_CLIPMAP_LOD - 1; lod >= 0; lod--) {
+      ShadowSamplingTilePacked tile_packed = SHADOW_NO_DATA;
+      bool tile_valid = false;
+      if (is_sun_shadow && lod <= lod_max) {
+        int tilemap_index = light.tilemap_index + lod;
+        uint2 atlas_texel = shadow_tile_coord_in_atlas(uint2(tile_co), tilemap_index);
 
-      ShadowSamplingTilePacked tile_packed = imageLoad(srt.tilemaps_img, int2(atlas_texel)).x;
-      ShadowSamplingTile tile = shadow_sampling_tile_unpack(tile_packed);
+        tile_packed = imageLoad(srt.tilemaps_img, int2(atlas_texel)).x;
+        ShadowSamplingTile tile = shadow_sampling_tile_unpack(tile_packed);
+        tile_valid = tile.is_valid;
 
-      if (lod != lod_max && !tile.is_valid) {
-        /* Offset this LOD has with the previous one. In unit of tile of the current LOD. */
-        int2 offset_binary = ((base_offset_pos >> lod) & 1) - ((base_offset_neg >> lod) & 1);
-        int2 offset_centered = int2(SHADOW_TILEMAP_RES / 2) + offset_binary;
-        int2 tile_co_prev = (tile_co + offset_centered) >> 1;
+        if (lod != lod_max && !tile.is_valid) {
+          /* Offset this LOD has with the previous one. In unit of tile of the current LOD. */
+          int2 offset_binary = ((base_offset_pos >> lod) & 1) - ((base_offset_neg >> lod) & 1);
+          int2 offset_centered = int2(SHADOW_TILEMAP_RES / 2) + offset_binary;
+          int2 tile_co_prev = (tile_co + offset_centered) >> 1;
 
-        /* Load tile from the previous LOD. */
-        ShadowSamplingTilePacked tile_prev_packed =
-            srt.tiles_local[tile_co_prev.y][tile_co_prev.x];
-        ShadowSamplingTile tile_prev = shadow_sampling_tile_unpack(tile_prev_packed);
+          /* Load tile from the previous LOD. */
+          ShadowSamplingTilePacked tile_prev_packed =
+              srt.tiles_local[tile_co_prev.y][tile_co_prev.x];
+          ShadowSamplingTile tile_prev = shadow_sampling_tile_unpack(tile_prev_packed);
 
-        /* We can only propagate LODs up to a certain level.
-         * Afterwards we run out of bits to store the offsets. */
-        if (tile_prev.is_valid && tile_prev.lod < SHADOW_TILEMAP_MAX_CLIPMAP_LOD - 1) {
-          /* Relative LOD. Used for reducing pixel rate at sampling time.
-           * Increase with each new invalid level. */
-          tile_prev.lod += 1;
+          /* We can only propagate LODs up to a certain level.
+           * Afterwards we run out of bits to store the offsets. */
+          if (tile_prev.is_valid && tile_prev.lod < SHADOW_TILEMAP_MAX_CLIPMAP_LOD - 1) {
+            /* Relative LOD. Used for reducing pixel rate at sampling time.
+             * Increase with each new invalid level. */
+            tile_prev.lod += 1;
 
-          /* The offset (in tile of current LOD) is equal to the offset from the bottom left
-           * corner of both LODs modulo the size of a tile of the source LOD (in tile of current
-           * LOD). */
+            /* The offset (in tile of current LOD) is equal to the offset from the bottom left
+             * corner of both LODs modulo the size of a tile of the source LOD (in tile of current
+             * LOD). */
 
-          /* Offset corner to center. */
-          tile_prev.lod_offset = uint2(SHADOW_TILEMAP_RES / 2) << tile_prev.lod;
-          /* Align center of both LODs. */
-          tile_prev.lod_offset -= uint2(SHADOW_TILEMAP_RES / 2);
-          /* Add the offset relative to the source LOD. */
-          tile_prev.lod_offset += uint2(bitfieldExtract(base_offset_pos, lod, int(tile_prev.lod)) -
-                                        bitfieldExtract(base_offset_neg, lod, int(tile_prev.lod)));
-          /* Wrap to valid range. */
-          tile_prev.lod_offset &= ~(~0u << tile_prev.lod);
+            /* Offset corner to center. */
+            tile_prev.lod_offset = uint2(SHADOW_TILEMAP_RES / 2) << tile_prev.lod;
+            /* Align center of both LODs. */
+            tile_prev.lod_offset -= uint2(SHADOW_TILEMAP_RES / 2);
+            /* Add the offset relative to the source LOD. */
+            tile_prev.lod_offset += uint2(
+                bitfieldExtract(base_offset_pos, lod, int(tile_prev.lod)) -
+                bitfieldExtract(base_offset_neg, lod, int(tile_prev.lod)));
+            /* Wrap to valid range. */
+            tile_prev.lod_offset &= ~(~0u << tile_prev.lod);
 
-          tile_prev_packed = shadow_sampling_tile_pack(tile_prev);
-          /* Replace the missing page with the one from the lower LOD. */
-          imageStoreFast(srt.tilemaps_img, int2(atlas_texel), uint4(tile_prev_packed));
-          /* Push this amended tile to the local tiles. */
-          tile_packed = tile_prev_packed;
-          tile.is_valid = true;
+            tile_prev_packed = shadow_sampling_tile_pack(tile_prev);
+            /* Replace the missing page with the one from the lower LOD. */
+            imageStoreFast(srt.tilemaps_img, int2(atlas_texel), uint4(tile_prev_packed));
+            /* Push this amended tile to the local tiles. */
+            tile_packed = tile_prev_packed;
+            tile_valid = true;
+          }
         }
       }
 
       barrier();
-      srt.tiles_local[tile_co.y][tile_co.x] = (tile.is_valid) ? tile_packed : SHADOW_NO_DATA;
+      srt.tiles_local[tile_co.y][tile_co.x] = tile_valid ? tile_packed : SHADOW_NO_DATA;
       barrier();
     }
   }

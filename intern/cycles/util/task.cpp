@@ -107,11 +107,14 @@ DedicatedTaskPool::DedicatedTaskPool()
   do_exit = false;
   num = 0;
 
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
   worker_thread = make_unique<thread>([this] { thread_run(); });
+#endif
 }
 
 DedicatedTaskPool::~DedicatedTaskPool()
 {
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
   wait();
 
   do_exit = true;
@@ -119,10 +122,17 @@ DedicatedTaskPool::~DedicatedTaskPool()
 
   worker_thread->join();
   worker_thread.reset();
+#endif
 }
 
 void DedicatedTaskPool::push(TaskRunFunction &&run, bool front)
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  (void)front;
+  if (!do_cancel && run) {
+    run();
+  }
+#else
   num_increase();
 
   /* add task to queue */
@@ -136,15 +146,20 @@ void DedicatedTaskPool::push(TaskRunFunction &&run, bool front)
 
   queue_cond.notify_one();
   queue_mutex.unlock();
+#endif
 }
 
 void DedicatedTaskPool::wait()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return;
+#else
   thread_scoped_lock num_lock(num_mutex);
 
   while (num) {
     num_cond.wait(num_lock);
   }
+#endif
 }
 
 void DedicatedTaskPool::cancel()

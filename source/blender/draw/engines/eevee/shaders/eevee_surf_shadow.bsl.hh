@@ -136,12 +136,16 @@ void surf_shadow([[resource_table]] KernelGlobals &kg,
    * This is equivalent of calling `next_after`, but without the safety. */
   u_depth += 2;
 
+#ifdef GPU_WEBGPU
+  imageStore(srt.shadow_atlas_img, out_texel, uint4(u_depth));
+#else
   if (uni.uniform_buf.shadow.use_debug_cost) {
     imageAtomicAdd(srt.shadow_atlas_img, out_texel, 1u);
   }
   else {
     imageAtomicMin(srt.shadow_atlas_img, out_texel, u_depth);
   }
+#endif
 }
 
 }  // namespace eevee

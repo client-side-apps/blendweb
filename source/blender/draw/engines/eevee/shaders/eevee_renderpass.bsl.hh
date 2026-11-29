@@ -21,9 +21,11 @@ struct RenderPassOutput {
 
   float4 load_color(int2 texel, int id)
   {
+#ifndef GPU_WEBGPU
     if (id >= 0) {
       return imageLoad(rp_color_img, int3(texel, id));
     }
+#endif
     return float4(0.0f);
   }
 

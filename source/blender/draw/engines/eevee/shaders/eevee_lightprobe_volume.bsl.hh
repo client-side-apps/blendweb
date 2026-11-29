@@ -84,25 +84,16 @@ float3 grid_brick_local_coord(float3 lP, int3 brick_coord)
 /**
  * Return the biased local brick local coordinated.
  */
-float3 grid_bias_sample_coord(sampler3D atlas_tx,
-                              VolumeProbeData grid_data,
-                              uint2 brick_atlas_coord,
-                              float3 brick_lP,
-                              float3 lNg)
+float3 grid_bias_sample_coord_from_vis(float cell_visibility,
+                                       VolumeProbeData grid_data,
+                                       float3 brick_lP,
+                                       float3 lNg)
 {
   /* A cell is the interpolation region between 8 texels. */
   float3 cell_lP = brick_lP - 0.5f;
   float3 cell_start = floor(cell_lP);
   float3 cell_fract = cell_lP - cell_start;
 
-  /* NOTE(fclem): Use uint to avoid signed int modulo. */
-  uint vis_comp = uint(cell_start.z) % 4u;
-  /* Visibility is stored after the irradiance. */
-  int3 vis_coord = int3(int2(brick_atlas_coord), IRRADIANCE_GRID_BRICK_SIZE * 4) +
-                   int3(cell_start);
-  /* Visibility is stored packed 1 cell per channel. */
-  vis_coord.z -= int(vis_comp);
-  float cell_visibility = texelFetch(atlas_tx, vis_coord, 0)[vis_comp];
   int cell_visibility_bits = int(cell_visibility);
   /**
    * References:
@@ -303,8 +294,14 @@ struct LightprobeVolumeRenderData {
     float3 brick_lP = lightprobe::volume::grid_brick_local_coord(lP, brick_coord);
 
     /* Sampling point bias. */
-    brick_lP = lightprobe::volume::grid_bias_sample_coord(
-        irradiance_atlas_tx, grid_data, brick.atlas_coord, brick_lP, lNg);
+    float3 cell_start = floor(brick_lP - 0.5f);
+    uint vis_comp = uint(cell_start.z) % 4u;
+    int3 vis_coord = int3(int2(brick.atlas_coord), IRRADIANCE_GRID_BRICK_SIZE * 4) +
+                     int3(cell_start);
+    vis_coord.z -= int(vis_comp);
+    float cell_visibility = texelFetch(irradiance_atlas_tx, vis_coord, 0)[vis_comp];
+    brick_lP = lightprobe::volume::grid_bias_sample_coord_from_vis(
+        cell_visibility, grid_data, brick_lP, lNg);
 
     float3 atlas_coord = float3(float2(brick.atlas_coord), 0.0f) + brick_lP;
 

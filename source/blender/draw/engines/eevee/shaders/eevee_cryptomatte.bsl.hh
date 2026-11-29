@@ -45,7 +45,10 @@ struct Cryptomatte {
 
   void clear_samples(FilmSample dst)
   {
-    int layer_len = imageSize(cryptomatte_img).z;
+    int layer_len = 0;
+#ifndef GPU_WEBGPU
+    layer_len = imageSize(cryptomatte_img).z;
+#endif
     for (int i = 0; i < layer_len; i++) {
       imageStoreFast(cryptomatte_img, int3(dst.texel, i), float4(0.0f));
       /* Ensure stores are visible to later reads. */
@@ -65,7 +68,10 @@ struct Cryptomatte {
 
     for (int i = 0; i < cryptomatte_samples_len / 2; i++) {
       int3 img_co = int3(dst.texel, cryptomatte_layer_id + i);
-      float4 sample_pair = imageLoad(cryptomatte_img, img_co);
+      float4 sample_pair = float4(0.0f);
+#ifndef GPU_WEBGPU
+      sample_pair = imageLoad(cryptomatte_img, img_co);
+#endif
       if (can_merge_sample(sample_pair.xy, crypto_sample)) {
         sample_pair.xy = merge_sample(dst, sample_pair.xy, crypto_sample);
         /* In viewport only one layer is active. */

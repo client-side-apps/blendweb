@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+#include <unordered_set>
 
 namespace blender::gpu {
 
@@ -33,7 +34,8 @@ using namespace blender::gpu::shader;
 
 bool WGPUPipelineKey::operator==(const WGPUPipelineKey &o) const
 {
-  if (state_data != o.state_data || topology != o.topology ||
+  if (state_data != o.state_data || stencil_compare_mask != o.stencil_compare_mask ||
+      stencil_write_mask != o.stencil_write_mask || topology != o.topology ||
       strip_index_format != o.strip_index_format || color_count != o.color_count ||
       depth_format != o.depth_format || vb_count != o.vb_count)
   {
@@ -72,6 +74,7 @@ size_t WGPUPipelineKeyHash::operator()(const WGPUPipelineKey &k) const
 {
   size_t h = 0;
   hash_combine(h, k.state_data);
+  hash_combine(h, (uint64_t(k.stencil_compare_mask) << 8) | uint64_t(k.stencil_write_mask));
   hash_combine(h, uint64_t(k.topology));
   hash_combine(h, uint64_t(k.strip_index_format));
   hash_combine(h, k.color_count);
@@ -159,7 +162,13 @@ static const char *to_glsl_image_format(const TextureFormat &type)
     case TextureFormat::SINT_8_8_8_8:
       return "rgba8i";
     case TextureFormat::UNORM_8_8_8_8:
+    case TextureFormat::UNORM_8_8:
+    case TextureFormat::UNORM_8:
       return "rgba8";
+    case TextureFormat::SNORM_8_8_8_8:
+    case TextureFormat::SNORM_8_8:
+    case TextureFormat::SNORM_8:
+      return "rgba8_snorm";
     case TextureFormat::UINT_32_32_32_32:
       return "rgba32ui";
     case TextureFormat::SINT_32_32_32_32:
@@ -171,45 +180,255 @@ static const char *to_glsl_image_format(const TextureFormat &type)
     case TextureFormat::SINT_16_16_16_16:
       return "rgba16i";
     case TextureFormat::SFLOAT_16_16_16_16:
+    case TextureFormat::UNORM_16_16_16_16:
+    case TextureFormat::SNORM_16_16_16_16:
+    case TextureFormat::SFLOAT_16_16:
+    case TextureFormat::UNORM_16_16:
+    case TextureFormat::SNORM_16_16:
+    case TextureFormat::UFLOAT_11_11_10:
+    case TextureFormat::UFLOAT_9_9_9_EXP_5:
+    case TextureFormat::UNORM_10_10_10_2:
       return "rgba16f";
-    case TextureFormat::UINT_8_8:
-      return "rg8ui";
-    case TextureFormat::SINT_8_8:
-      return "rg8i";
-    case TextureFormat::UNORM_8_8:
-      return "rg8";
     case TextureFormat::UINT_32_32:
+    case TextureFormat::UINT_16_16:
+    case TextureFormat::UINT_8_8:
       return "rg32ui";
     case TextureFormat::SINT_32_32:
+    case TextureFormat::SINT_16_16:
+    case TextureFormat::SINT_8_8:
       return "rg32i";
     case TextureFormat::SFLOAT_32_32:
       return "rg32f";
-    case TextureFormat::UINT_16_16:
-      return "rg16ui";
-    case TextureFormat::SINT_16_16:
-      return "rg16i";
-    case TextureFormat::SFLOAT_16_16:
-      return "rg16f";
-    case TextureFormat::UINT_8:
-      return "r8ui";
-    case TextureFormat::SINT_8:
-      return "r8i";
-    case TextureFormat::UNORM_8:
-      return "r8";
     case TextureFormat::UINT_32:
+    case TextureFormat::UINT_16:
+    case TextureFormat::UINT_8:
       return "r32ui";
     case TextureFormat::SINT_32:
+    case TextureFormat::SINT_16:
+    case TextureFormat::SINT_8:
       return "r32i";
     case TextureFormat::SFLOAT_32:
-      return "r32f";
-    case TextureFormat::UINT_16:
-      return "r16ui";
-    case TextureFormat::SINT_16:
-      return "r16i";
     case TextureFormat::SFLOAT_16:
-      return "r16f";
+    case TextureFormat::UNORM_16:
+    case TextureFormat::SNORM_16:
+      return "r32f";
     default:
       return "rgba8";
+  }
+}
+
+static wgpu::TextureFormat to_wgpu_storage_texture_format(TextureFormat fmt)
+{
+  switch (fmt) {
+    case TextureFormat::SFLOAT_16:
+    case TextureFormat::UNORM_16:
+    case TextureFormat::SNORM_16:
+      return wgpu::TextureFormat::R32Float;
+    case TextureFormat::SFLOAT_16_16:
+    case TextureFormat::UNORM_16_16:
+    case TextureFormat::SNORM_16_16:
+    case TextureFormat::UFLOAT_11_11_10:
+    case TextureFormat::UFLOAT_9_9_9_EXP_5:
+    case TextureFormat::UNORM_10_10_10_2:
+      return wgpu::TextureFormat::RGBA16Float;
+    case TextureFormat::UNORM_8:
+    case TextureFormat::UNORM_8_8:
+      return wgpu::TextureFormat::RGBA8Unorm;
+    case TextureFormat::SNORM_8:
+    case TextureFormat::SNORM_8_8:
+      return wgpu::TextureFormat::RGBA8Snorm;
+    case TextureFormat::UINT_8:
+    case TextureFormat::UINT_16:
+      return wgpu::TextureFormat::R32Uint;
+    case TextureFormat::SINT_8:
+    case TextureFormat::SINT_16:
+      return wgpu::TextureFormat::R32Sint;
+    case TextureFormat::UINT_8_8:
+    case TextureFormat::UINT_16_16:
+      return wgpu::TextureFormat::RG32Uint;
+    case TextureFormat::SINT_8_8:
+    case TextureFormat::SINT_16_16:
+      return wgpu::TextureFormat::RG32Sint;
+    default:
+      return to_wgpu_texture_format(fmt, false);
+  }
+}
+
+static bool wgpu_format_supports_read_write_storage(wgpu::TextureFormat fmt)
+{
+  return fmt == wgpu::TextureFormat::R32Float || fmt == wgpu::TextureFormat::R32Uint ||
+         fmt == wgpu::TextureFormat::R32Sint;
+}
+
+static bool split_glsl_sampler_type(const std::string &tok,
+                                    std::string &out_tex_type,
+                                    std::string &out_smp_type)
+{
+  if (tok == "sampler1D") {
+    out_tex_type = "texture1D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "sampler2D") {
+    out_tex_type = "texture2D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "sampler3D") {
+    out_tex_type = "texture3D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "samplerCube") {
+    out_tex_type = "textureCube";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "sampler1DArray") {
+    out_tex_type = "texture1DArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "sampler2DArray") {
+    out_tex_type = "texture2DArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "samplerCubeArray") {
+    out_tex_type = "textureCubeArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "sampler2DShadow") {
+    out_tex_type = "texture2D";
+    out_smp_type = "samplerShadow";
+    return true;
+  }
+  if (tok == "samplerCubeShadow") {
+    out_tex_type = "textureCube";
+    out_smp_type = "samplerShadow";
+    return true;
+  }
+  if (tok == "sampler2DArrayShadow") {
+    out_tex_type = "texture2DArray";
+    out_smp_type = "samplerShadow";
+    return true;
+  }
+  if (tok == "samplerCubeArrayShadow") {
+    out_tex_type = "textureCubeArray";
+    out_smp_type = "samplerShadow";
+    return true;
+  }
+  if (tok == "isampler1D") {
+    out_tex_type = "itexture1D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "isampler2D") {
+    out_tex_type = "itexture2D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "isampler3D") {
+    out_tex_type = "itexture3D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "isamplerCube") {
+    out_tex_type = "itextureCube";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "isampler1DArray") {
+    out_tex_type = "itexture1DArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "isampler2DArray") {
+    out_tex_type = "itexture2DArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "isamplerCubeArray") {
+    out_tex_type = "itextureCubeArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usampler1D") {
+    out_tex_type = "utexture1D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usampler2D") {
+    out_tex_type = "utexture2D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usampler3D") {
+    out_tex_type = "utexture3D";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usamplerCube") {
+    out_tex_type = "utextureCube";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usampler1DArray") {
+    out_tex_type = "utexture1DArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usampler2DArray") {
+    out_tex_type = "utexture2DArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  if (tok == "usamplerCubeArray") {
+    out_tex_type = "utextureCubeArray";
+    out_smp_type = "sampler";
+    return true;
+  }
+  return false;
+}
+
+static bool wgpu_format_is_uint(wgpu::TextureFormat fmt)
+{
+  return fmt == wgpu::TextureFormat::R8Uint || fmt == wgpu::TextureFormat::R16Uint ||
+         fmt == wgpu::TextureFormat::R32Uint || fmt == wgpu::TextureFormat::RG8Uint ||
+         fmt == wgpu::TextureFormat::RG16Uint || fmt == wgpu::TextureFormat::RG32Uint ||
+         fmt == wgpu::TextureFormat::RGBA8Uint || fmt == wgpu::TextureFormat::RGBA16Uint ||
+         fmt == wgpu::TextureFormat::RGBA32Uint || fmt == wgpu::TextureFormat::RGB10A2Uint;
+}
+
+static bool wgpu_format_is_sint(wgpu::TextureFormat fmt)
+{
+  return fmt == wgpu::TextureFormat::R8Sint || fmt == wgpu::TextureFormat::R16Sint ||
+         fmt == wgpu::TextureFormat::R32Sint || fmt == wgpu::TextureFormat::RG8Sint ||
+         fmt == wgpu::TextureFormat::RG16Sint || fmt == wgpu::TextureFormat::RG32Sint ||
+         fmt == wgpu::TextureFormat::RGBA8Sint || fmt == wgpu::TextureFormat::RGBA16Sint ||
+         fmt == wgpu::TextureFormat::RGBA32Sint;
+}
+
+static bool wgpu_format_compatible_with_sample_type(wgpu::TextureFormat fmt,
+                                                    bool is_stencil_view,
+                                                    wgpu::TextureSampleType expected)
+{
+  const bool is_depth = wgpu_format_is_depth(fmt);
+  const bool is_uint = wgpu_format_is_uint(fmt);
+  const bool is_sint = wgpu_format_is_sint(fmt);
+  switch (expected) {
+    case wgpu::TextureSampleType::Uint:
+      return is_uint || is_stencil_view;
+    case wgpu::TextureSampleType::Sint:
+      return is_sint;
+    case wgpu::TextureSampleType::Depth:
+      return is_depth && !is_stencil_view;
+    case wgpu::TextureSampleType::UnfilterableFloat:
+    case wgpu::TextureSampleType::Float:
+      return !is_uint && !is_sint && !is_stencil_view;
+    default:
+      return true;
   }
 }
 
@@ -445,9 +664,16 @@ static void print_wgpu_resource(std::ostream &os,
       break;
     case ShaderCreateInfo::Resource::BindType::IMAGE: {
       int32_t img_b = iface.find_binding(WGPUBindingKind::STORAGE_IMAGE, res.slot);
+      wgpu::TextureFormat sfmt = to_wgpu_storage_texture_format(res.image.format);
+      Qualifier q = res.image.qualifiers;
+      if (flag_is_set(q, Qualifier::read) && flag_is_set(q, Qualifier::write) &&
+          !wgpu_format_supports_read_write_storage(sfmt))
+      {
+        q = q & ~Qualifier::read;
+      }
       os << "layout(set = 0, binding = " << img_b << ", "
          << to_glsl_image_format(res.image.format) << ") uniform ";
-      print_qualifier(os, res.image.qualifiers, true);
+      print_qualifier(os, q, true);
       os << glsl_image_type_name(res.image.type) << " " << res.image.name << ";";
       break;
     }
@@ -461,8 +687,11 @@ static void print_wgpu_resource(std::ostream &os,
     case ShaderCreateInfo::Resource::BindType::STORAGE_BUFFER: {
       int32_t ssbo_b = iface.find_binding(WGPUBindingKind::STORAGE_BUFFER, res.slot);
       os << "layout(set = 0, binding = " << ssbo_b << ", std430) ";
-      /* WGSL/Naga forbids write-only storage buffers; emit read_write instead. */
-      print_qualifier(os, res.storagebuf.qualifiers, false);
+      /* WGSL/Naga forbids write-only storage buffers; emit read_write instead.
+       * For compute shaders with any writable SSBO, make all SSBOs read_write to avoid
+       * WebGPU's simultaneous ReadOnlyStorage + Storage aliasing error on the same buffer. */
+      Qualifier q = res.storagebuf.qualifiers;
+      print_qualifier(os, q, false);
       os << "buffer _" << res.storagebuf.name.str_no_array() << " { " << res.storagebuf.type_name
          << " " << res.storagebuf.name << "; };";
       break;
@@ -504,6 +733,12 @@ void WGPUShader::init(const ShaderCreateInfo &info, bool /*is_codegen_only*/)
   wgpu_iface->init(info);
   interface = wgpu_iface;
   is_compute_ = wgpu_iface->is_compute_;
+  frag_output_mask_ = 0;
+  for (const ShaderCreateInfo::FragOut &output : info.fragment_outputs_) {
+    if (output.blend != DualBlend::SRC_1 && output.index >= 0 && output.index < 32) {
+      frag_output_mask_ |= (1u << uint32_t(output.index));
+    }
+  }
   if (wgpu_iface->push_const_size_ > 0) {
     push_const_data_.assign(wgpu_iface->push_const_size_, 0);
   }
@@ -538,8 +773,46 @@ std::string WGPUShader::build_glsl_patch(const char *stage_define) const
 
   shader::GeneratedSourceList gen_sources{
       shader::GeneratedSource{"gpu_shader_glsl_extension.glsl", {}, ss.str()}};
-  return fmt::to_string(fmt::join(
+  std::string compat = fmt::to_string(fmt::join(
       gpu_shader_dependency_get_resolved_source("gpu_shader_compat_glsl.glsl", gen_sources), ""));
+  /* Work around Naga SPIR-V->WGSL type mismatches:
+   * - Naga translates FindILsb(u32), FindUMsb(u32), and BitCount(u32) to u32 instead of GLSL i32.
+   * - Naga's WGSL writer does not support SPIR-V OpIsNan. */
+  compat += R"(
+int _wgpu_findLSB(uint x) { return findLSB(int(x)); }
+int _wgpu_findLSB(int x) { return findLSB(x); }
+ivec2 _wgpu_findLSB(uvec2 x) { return findLSB(ivec2(x)); }
+ivec3 _wgpu_findLSB(uvec3 x) { return findLSB(ivec3(x)); }
+ivec4 _wgpu_findLSB(uvec4 x) { return findLSB(ivec4(x)); }
+ivec2 _wgpu_findLSB(ivec2 x) { return findLSB(x); }
+ivec3 _wgpu_findLSB(ivec3 x) { return findLSB(x); }
+ivec4 _wgpu_findLSB(ivec4 x) { return findLSB(x); }
+int _wgpu_findMSB(uint x) { return (x == 0u) ? -1 : ((x >= 0x80000000u) ? 31 : findMSB(int(x))); }
+int _wgpu_findMSB(int x) { return findMSB(x); }
+ivec2 _wgpu_findMSB(uvec2 x) { return ivec2(_wgpu_findMSB(x.x), _wgpu_findMSB(x.y)); }
+ivec3 _wgpu_findMSB(uvec3 x) { return ivec3(_wgpu_findMSB(x.x), _wgpu_findMSB(x.y), _wgpu_findMSB(x.z)); }
+ivec4 _wgpu_findMSB(uvec4 x) { return ivec4(_wgpu_findMSB(x.x), _wgpu_findMSB(x.y), _wgpu_findMSB(x.z), _wgpu_findMSB(x.w)); }
+ivec2 _wgpu_findMSB(ivec2 x) { return findMSB(x); }
+ivec3 _wgpu_findMSB(ivec3 x) { return findMSB(x); }
+ivec4 _wgpu_findMSB(ivec4 x) { return findMSB(x); }
+int _wgpu_bitCount(uint x) { return bitCount(int(x)); }
+int _wgpu_bitCount(int x) { return bitCount(x); }
+ivec2 _wgpu_bitCount(uvec2 x) { return bitCount(ivec2(x)); }
+ivec3 _wgpu_bitCount(uvec3 x) { return bitCount(ivec3(x)); }
+ivec4 _wgpu_bitCount(uvec4 x) { return bitCount(ivec4(x)); }
+ivec2 _wgpu_bitCount(ivec2 x) { return bitCount(x); }
+ivec3 _wgpu_bitCount(ivec3 x) { return bitCount(x); }
+ivec4 _wgpu_bitCount(ivec4 x) { return bitCount(x); }
+bool _wgpu_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
+bvec2 _wgpu_isnan(vec2 v) { return bvec2(_wgpu_isnan(v.x), _wgpu_isnan(v.y)); }
+bvec3 _wgpu_isnan(vec3 v) { return bvec3(_wgpu_isnan(v.x), _wgpu_isnan(v.y), _wgpu_isnan(v.z)); }
+bvec4 _wgpu_isnan(vec4 v) { return bvec4(_wgpu_isnan(v.x), _wgpu_isnan(v.y), _wgpu_isnan(v.z), _wgpu_isnan(v.w)); }
+#define findLSB _wgpu_findLSB
+#define findMSB _wgpu_findMSB
+#define bitCount _wgpu_bitCount
+#define isnan _wgpu_isnan
+)";
+  return compat;
 }
 
 bool WGPUShader::compile_stage(int glslang_stage,
@@ -586,118 +859,352 @@ bool WGPUShader::compile_stage(int glslang_stage,
     }
   }
 
-  /* Rewrite sampler uniform references to separate Vulkan GLSL texture+sampler constructors,
-   * avoiding macro collisions with function parameter declarations (e.g. `sampler2D normal_tx`)
-   * and struct member accesses (`.name`). */
+  /* Rewrite sampler uniform references AND function sampler parameters to separate Vulkan GLSL
+   * texture + sampler pairs. Vulkan GLSL forbids passing a constructed `sampler2D(tex, smp)` as a
+   * function call argument; splitting user-function `sampler*` parameters into `(texture*, sampler)`
+   * pairs fixes material node functions (`node_tex_image_*`, `texture_bicubic`, etc.) and overlay
+   * helpers uniformly across all shaders. */
   {
-    std::unordered_map<std::string, std::string> sampler_map;
+    std::unordered_map<std::string, std::string> global_samplers;
     for (const WGPUBindingDesc &bd : wgpu_interface().bindings_) {
       if (bd.kind == WGPUBindingKind::SAMPLER_TEXTURE && !bd.name.empty()) {
-        sampler_map[bd.name] = glsl_sampler_ctor_name(bd.image_type) + "(_wgpu_tex_" + bd.name +
-                               ", _wgpu_smp_" + bd.name + ")";
+        global_samplers[bd.name] = glsl_sampler_ctor_name(bd.image_type);
       }
     }
-    if (!sampler_map.empty()) {
-      std::string out;
-      out.reserve(combined.size() + 1024);
-      const size_t n = combined.size();
-      size_t i = 0;
-      std::string prev_tok;
-      bool line_start = true;
-      auto is_id_start = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
-      };
-      auto is_id_char = [&](char c) { return is_id_start(c) || (c >= '0' && c <= '9'); };
 
-      while (i < n) {
-        char c = combined[i];
-        /* Line comment. */
-        if (c == '/' && i + 1 < n && combined[i + 1] == '/') {
-          size_t start = i;
-          while (i < n && combined[i] != '\n') {
-            i++;
-          }
-          out.append(combined, start, i - start);
-          continue;
+    enum class TokKind : uint8_t { OTHER, IDENT, PUNCT };
+    struct Tok {
+      TokKind kind;
+      std::string text;
+    };
+
+    std::vector<Tok> toks;
+    toks.reserve(combined.size() / 4);
+    const size_t n = combined.size();
+    size_t i = 0;
+    bool line_start = true;
+    auto is_id_start = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+    };
+    auto is_id_char = [&](char c) { return is_id_start(c) || (c >= '0' && c <= '9'); };
+
+    while (i < n) {
+      char c = combined[i];
+      if (c == '/' && i + 1 < n && combined[i + 1] == '/') {
+        size_t start = i;
+        while (i < n && combined[i] != '\n') {
+          i++;
         }
-        /* Block comment. */
-        if (c == '/' && i + 1 < n && combined[i + 1] == '*') {
-          size_t start = i;
+        toks.push_back({TokKind::OTHER, combined.substr(start, i - start)});
+        continue;
+      }
+      if (c == '/' && i + 1 < n && combined[i + 1] == '*') {
+        size_t start = i;
+        i += 2;
+        while (i + 1 < n && !(combined[i] == '*' && combined[i + 1] == '/')) {
+          i++;
+        }
+        if (i + 1 < n) {
           i += 2;
-          while (i + 1 < n && !(combined[i] == '*' && combined[i + 1] == '/')) {
-            i++;
-          }
-          if (i + 1 < n) {
-            i += 2;
-          }
-          out.append(combined, start, i - start);
-          continue;
         }
-        /* String literal. */
-        if (c == '"') {
-          size_t start = i++;
-          while (i < n && combined[i] != '"') {
-            if (combined[i] == '\\' && i + 1 < n) {
-              i++;
-            }
+        toks.push_back({TokKind::OTHER, combined.substr(start, i - start)});
+        continue;
+      }
+      if (c == '"') {
+        size_t start = i++;
+        while (i < n && combined[i] != '"') {
+          if (combined[i] == '\\' && i + 1 < n) {
             i++;
           }
-          if (i < n) {
-            i++;
-          }
-          out.append(combined, start, i - start);
-          line_start = false;
-          continue;
-        }
-        /* Preprocessor directive line (respecting backslash continuations). */
-        if (line_start && c == '#') {
-          size_t start = i;
-          while (i < n) {
-            if (combined[i] == '\n') {
-              if (i > start && combined[i - 1] == '\\') {
-                i++;
-                continue;
-              }
-              break;
-            }
-            i++;
-          }
-          out.append(combined, start, i - start);
-          continue;
-        }
-        if (c == '\n') {
-          out.push_back(c);
           i++;
-          line_start = true;
-          continue;
         }
-        if (c == ' ' || c == '\t' || c == '\r') {
-          out.push_back(c);
+        if (i < n) {
           i++;
-          continue;
         }
+        toks.push_back({TokKind::OTHER, combined.substr(start, i - start)});
         line_start = false;
-        if (is_id_start(c)) {
-          size_t start = i++;
-          while (i < n && is_id_char(combined[i])) {
-            i++;
+        continue;
+      }
+      if (line_start && c == '#') {
+        size_t start = i;
+        while (i < n) {
+          if (combined[i] == '\n') {
+            if (i > start && combined[i - 1] == '\\') {
+              i++;
+              continue;
+            }
+            break;
           }
-          std::string tok = combined.substr(start, i - start);
-          auto it = sampler_map.find(tok);
-          const bool skip = (prev_tok == "." || prev_tok == "->" ||
-                             prev_tok.find("sampler") != std::string::npos);
-          if (it != sampler_map.end() && !skip) {
-            out.append(it->second);
+          i++;
+        }
+        toks.push_back({TokKind::OTHER, combined.substr(start, i - start)});
+        continue;
+      }
+      if (c == '\n') {
+        toks.push_back({TokKind::OTHER, "\n"});
+        i++;
+        line_start = true;
+        continue;
+      }
+      if (c == ' ' || c == '\t' || c == '\r') {
+        size_t start = i++;
+        while (i < n && (combined[i] == ' ' || combined[i] == '\t' || combined[i] == '\r')) {
+          i++;
+        }
+        toks.push_back({TokKind::OTHER, combined.substr(start, i - start)});
+        continue;
+      }
+      line_start = false;
+      if (is_id_start(c)) {
+        size_t start = i++;
+        while (i < n && is_id_char(combined[i])) {
+          i++;
+        }
+        toks.push_back({TokKind::IDENT, combined.substr(start, i - start)});
+        continue;
+      }
+      if (c == '-' && i + 1 < n && combined[i + 1] == '>') {
+        toks.push_back({TokKind::PUNCT, "->"});
+        i += 2;
+        continue;
+      }
+      toks.push_back({TokKind::PUNCT, std::string(1, c)});
+      i++;
+    }
+
+    auto next_code = [&](size_t idx) -> size_t {
+      size_t k = idx + 1;
+      while (k < toks.size() && toks[k].kind == TokKind::OTHER) {
+        k++;
+      }
+      return k;
+    };
+    auto prev_code = [&](size_t idx) -> size_t {
+      if (idx == 0) {
+        return toks.size();
+      }
+      size_t k = idx - 1;
+      while (toks[k].kind == TokKind::OTHER) {
+        if (k == 0) {
+          return toks.size();
+        }
+        k--;
+      }
+      return k;
+    };
+
+    /* Pass 1: Identify all user functions with sampler* parameters and record their parameter
+     * rewrite locations. */
+    std::unordered_set<std::string> split_sampler_fns;
+    struct ParamRewrite {
+      size_t end_idx; /* inclusive index in toks to skip up to */
+      std::string replacement;
+      std::string param_name; /* empty if unnamed */
+      std::string sampler_type;
+    };
+    std::unordered_map<size_t, ParamRewrite> param_rewrites;
+
+    {
+      int brace_depth = 0;
+      for (size_t k = 0; k < toks.size(); k++) {
+        if (toks[k].kind == TokKind::PUNCT && toks[k].text == "{") {
+          brace_depth++;
+          continue;
+        }
+        if (toks[k].kind == TokKind::PUNCT && toks[k].text == "}") {
+          brace_depth = std::max(0, brace_depth - 1);
+          continue;
+        }
+        if (brace_depth != 0 || toks[k].kind != TokKind::IDENT) {
+          continue;
+        }
+        /* Look for top-level `fn_name ( ... )` followed by `{` or `;`. */
+        size_t lp = next_code(k);
+        if (lp >= toks.size() || toks[lp].text != "(") {
+          continue;
+        }
+        /* Find matching `)`. */
+        int pdepth = 1;
+        size_t rp = lp + 1;
+        while (rp < toks.size() && pdepth > 0) {
+          if (toks[rp].kind == TokKind::PUNCT) {
+            if (toks[rp].text == "(") {
+              pdepth++;
+            }
+            else if (toks[rp].text == ")") {
+              pdepth--;
+              if (pdepth == 0) {
+                break;
+              }
+            }
+          }
+          rp++;
+        }
+        if (rp >= toks.size()) {
+          continue;
+        }
+        size_t after_rp = next_code(rp);
+        if (after_rp >= toks.size() ||
+            (toks[after_rp].text != "{" && toks[after_rp].text != ";"))
+        {
+          continue;
+        }
+        /* Scan parameter list `(lp..rp)` at depth 1 for sampler* parameters. */
+        bool has_sampler_param = false;
+        int inner_depth = 0;
+        for (size_t p = lp + 1; p < rp; p++) {
+          if (toks[p].kind == TokKind::PUNCT) {
+            if (toks[p].text == "(") {
+              inner_depth++;
+            }
+            else if (toks[p].text == ")") {
+              inner_depth--;
+            }
+            continue;
+          }
+          if (inner_depth != 0 || toks[p].kind != TokKind::IDENT) {
+            continue;
+          }
+          std::string tex_type, smp_type;
+          if (!split_glsl_sampler_type(toks[p].text, tex_type, smp_type)) {
+            continue;
+          }
+          size_t pc = prev_code(p);
+          if (pc >= toks.size() ||
+              (toks[pc].text != "(" && toks[pc].text != "," && toks[pc].text != "in"))
+          {
+            continue;
+          }
+          size_t n1 = next_code(p);
+          if (n1 < toks.size() && toks[n1].kind == TokKind::IDENT) {
+            size_t n2 = next_code(n1);
+            if (n2 < toks.size() && (toks[n2].text == "," || toks[n2].text == ")")) {
+              const std::string &pname = toks[n1].text;
+              param_rewrites[p] = {n1,
+                                   tex_type + " _wgpu_tex_" + pname + ", " + smp_type +
+                                       " _wgpu_smp_" + pname,
+                                   pname,
+                                   toks[p].text};
+              has_sampler_param = true;
+            }
+          }
+          else if (n1 < toks.size() && (toks[n1].text == "," || toks[n1].text == ")")) {
+            param_rewrites[p] = {p, tex_type + ", " + smp_type, "", toks[p].text};
+            has_sampler_param = true;
+          }
+        }
+        if (has_sampler_param) {
+          split_sampler_fns.insert(toks[k].text);
+        }
+      }
+    }
+
+    /* Pass 2: Emit rewritten GLSL with split parameter declarations, local sampler scope,
+     * and call-site argument splitting for calls to split_sampler_fns. */
+    if (!global_samplers.empty() || !param_rewrites.empty()) {
+      std::string out;
+      out.reserve(combined.size() + 2048);
+      int brace_depth = 0;
+      std::unordered_map<std::string, std::string> pending_local_samplers;
+      std::unordered_map<std::string, std::string> local_samplers;
+      std::vector<std::string> call_stack;
+
+      for (size_t k = 0; k < toks.size(); k++) {
+        auto pr_it = param_rewrites.find(k);
+        if (pr_it != param_rewrites.end()) {
+          out.append(pr_it->second.replacement);
+          if (!pr_it->second.param_name.empty()) {
+            pending_local_samplers[pr_it->second.param_name] = pr_it->second.sampler_type;
+          }
+          k = pr_it->second.end_idx;
+          continue;
+        }
+
+        const Tok &t = toks[k];
+        if (t.kind == TokKind::OTHER) {
+          out.append(t.text);
+          continue;
+        }
+        if (t.kind == TokKind::PUNCT) {
+          if (t.text == "{") {
+            if (brace_depth == 0) {
+              local_samplers = std::move(pending_local_samplers);
+              pending_local_samplers.clear();
+            }
+            brace_depth++;
+          }
+          else if (t.text == "}") {
+            brace_depth = std::max(0, brace_depth - 1);
+            if (brace_depth == 0) {
+              local_samplers.clear();
+            }
+          }
+          else if (t.text == ";" && brace_depth == 0) {
+            pending_local_samplers.clear();
+          }
+          else if (t.text == "(") {
+            size_t pc = prev_code(k);
+            if (pc < toks.size() && toks[pc].kind == TokKind::IDENT &&
+                toks[pc].text != "if" && toks[pc].text != "while" && toks[pc].text != "for" &&
+                toks[pc].text != "switch" && toks[pc].text != "return")
+            {
+              call_stack.push_back(toks[pc].text);
+            }
+            else {
+              call_stack.push_back("");
+            }
+          }
+          else if (t.text == ")") {
+            if (!call_stack.empty()) {
+              call_stack.pop_back();
+            }
+          }
+          out.append(t.text);
+          continue;
+        }
+
+        /* TokKind::IDENT */
+        std::string sampler_type;
+        auto lit = local_samplers.find(t.text);
+        if (lit != local_samplers.end()) {
+          sampler_type = lit->second;
+        }
+        else {
+          auto git = global_samplers.find(t.text);
+          if (git != global_samplers.end()) {
+            sampler_type = git->second;
+          }
+        }
+
+        size_t pc = prev_code(k);
+        const std::string prev_s = (pc < toks.size()) ? toks[pc].text : "";
+        const bool skip = (prev_s == "." || prev_s == "->" ||
+                           prev_s.find("sampler") != std::string::npos);
+
+        if (!sampler_type.empty() && !skip) {
+          size_t nc = next_code(k);
+          const std::string next_s = (nc < toks.size()) ? toks[nc].text : "";
+          const std::string callee = call_stack.empty() ? "" : call_stack.back();
+          if (!callee.empty() && split_sampler_fns.count(callee) &&
+              (prev_s == "(" || prev_s == ",") && (next_s == "," || next_s == ")"))
+          {
+            out.append("_wgpu_tex_");
+            out.append(t.text);
+            out.append(", _wgpu_smp_");
+            out.append(t.text);
           }
           else {
-            out.append(tok);
+            out.append(sampler_type);
+            out.append("(_wgpu_tex_");
+            out.append(t.text);
+            out.append(", _wgpu_smp_");
+            out.append(t.text);
+            out.append(")");
           }
-          prev_tok = std::move(tok);
-          continue;
         }
-        out.push_back(c);
-        prev_tok.assign(1, c);
-        i++;
+        else {
+          out.append(t.text);
+        }
       }
       combined = std::move(out);
     }
@@ -742,6 +1249,40 @@ bool WGPUShader::compile_stage(int glslang_stage,
   spv_opts.validate = false;
   glslang::GlslangToSpv(*program.getIntermediate(lang), spirv, &spv_opts);
 
+  /* Pre-scan SPIR-V for opcodes known to panic inside naga 24.0.0's SPIR-V frontend
+   * (e.g. OpImageTexelPointer=67 from imageAtomic* on storage textures, or OpTypeImage with
+   * Dim=Buffer(5)/SubpassData(6)) so we fail gracefully instead of aborting the WASM runtime. */
+  {
+    const size_t nwords = spirv.size();
+    for (size_t wi = 5; wi < nwords;) {
+      const uint32_t hdr = spirv[wi];
+      const uint32_t wcount = hdr >> 16;
+      const uint32_t op = hdr & 0xFFFFu;
+      if (wcount == 0 || wi + wcount > nwords) {
+        break;
+      }
+      if (op == 67u /* OpImageTexelPointer */) {
+        fprintf(stderr,
+                "[WebGPU] Skipping Naga for '%s' (%s): unsupported SPIR-V OpImageTexelPointer (imageAtomic*)\n",
+                this->name,
+                stage_name);
+        return false;
+      }
+      if (op == 25u /* OpTypeImage */ && wcount >= 4) {
+        const uint32_t dim = spirv[wi + 3];
+        if (dim == 5u /* Buffer */ || dim == 6u /* SubpassData */) {
+          fprintf(stderr,
+                  "[WebGPU] Skipping Naga for '%s' (%s): unsupported SPIR-V OpTypeImage Dim=%u\n",
+                  this->name,
+                  stage_name,
+                  dim);
+          return false;
+        }
+      }
+      wi += wcount;
+    }
+  }
+
   char *wgsl_cstr = nullptr;
   char *err_cstr = nullptr;
   int rc = naga_spv_to_wgsl(spirv.data(), spirv.size(), &wgsl_cstr, &err_cstr);
@@ -774,6 +1315,7 @@ bool WGPUShader::compile_stage(int glslang_stage,
   replace_all(r_wgsl, "bitcast<f32>(2143289344u)", "0.0f");
   replace_all(r_wgsl, "bitcast<f32>(2139095040u)", "3.402823e+38f");
   replace_all(r_wgsl, "bitcast<f32>(4286578688u)", "-3.402823e+38f");
+  replace_all(r_wgsl, "340282350000000000000000000000000000000f", "3.4028234e+38f");
 
   WGPUContext *ctx = WGPUContext::get();
   if (!ctx || !ctx->device()) {
@@ -964,15 +1506,17 @@ bool WGPUShader::finalize(const ShaderCreateInfo * /*info*/)
         }
         break;
       }
-      case WGPUBindingKind::STORAGE_IMAGE:
+      case WGPUBindingKind::STORAGE_IMAGE: {
         e.visibility = is_compute_ ? wgpu::ShaderStage::Compute : wgpu::ShaderStage::Fragment;
-        e.storageTexture.format = to_wgpu_texture_format(bd.image_format,
-                                                         ctx->has_depth32_stencil8());
+        const wgpu::TextureFormat sfmt = to_wgpu_storage_texture_format(bd.image_format);
+        e.storageTexture.format = sfmt;
         e.storageTexture.viewDimension = to_wgpu_view_dim(bd.image_type);
         if (flag_is_set(bd.qualifiers, Qualifier::read) &&
             flag_is_set(bd.qualifiers, Qualifier::write))
         {
-          e.storageTexture.access = wgpu::StorageTextureAccess::ReadWrite;
+          e.storageTexture.access = wgpu_format_supports_read_write_storage(sfmt) ?
+                                        wgpu::StorageTextureAccess::ReadWrite :
+                                        wgpu::StorageTextureAccess::WriteOnly;
         }
         else if (flag_is_set(bd.qualifiers, Qualifier::read)) {
           e.storageTexture.access = wgpu::StorageTextureAccess::ReadOnly;
@@ -981,6 +1525,7 @@ bool WGPUShader::finalize(const ShaderCreateInfo * /*info*/)
           e.storageTexture.access = wgpu::StorageTextureAccess::WriteOnly;
         }
         break;
+      }
     }
     entries.push_back(e);
   }
@@ -1175,6 +1720,8 @@ std::string WGPUShader::resources_declare(const ShaderCreateInfo &info) const
     ss << "};\n";
   }
 
+  ss << "vec2 _wgpu_coord_f2_; ivec2 _wgpu_coord_i2_; uvec2 _wgpu_coord_u2_;\n";
+  ss << "vec3 _wgpu_coord_f3_; ivec3 _wgpu_coord_i3_; uvec3 _wgpu_coord_u3_;\n";
   ss << "\n";
   return ss.str();
 }
@@ -1276,14 +1823,83 @@ std::string WGPUShader::fragment_interface_declare(const ShaderCreateInfo &info)
                 swizzle + ";\n";
   }
 
+  std::string post_main;
   for (const ShaderCreateInfo::FragOut &output : info.fragment_outputs_) {
-    ss << "layout(location = " << output.index << ") out " << to_glsl_type(output.type) << " "
-       << output.name << ";\n";
+    if (output.blend == DualBlend::SRC_1) {
+      /* Standard WebGPU does not enable dual-source blending; emit SRC_1 as a local global so
+       * shaders like eevee_forward_resolve compile cleanly without overlapping location 0. */
+      ss << to_glsl_type(output.type) << " " << output.name << ";\n";
+    }
+    else if (ELEM(output.type,
+                  Type::float_t,
+                  Type::float2_t,
+                  Type::float3_t,
+                  Type::int_t,
+                  Type::int2_t,
+                  Type::int3_t,
+                  Type::uint_t,
+                  Type::uint2_t,
+                  Type::uint3_t))
+    {
+      /* WebGPU requires fragment output component count >= target format component count (extra
+       * components are ignored). Widening 1/2/3-component outputs to 4 components keeps pipelines
+       * valid when 1- or 2-channel storage textures (e.g. UNORM_16_16) are promoted to RGBA16F. */
+      const std::string out_var = "_wgpu_frag_out_" + std::to_string(output.index);
+      const char *wide_type = "vec4";
+      std::string init_expr;
+      switch (output.type) {
+        case Type::float_t:
+          wide_type = "vec4";
+          init_expr = "vec4(" + std::string(output.name) + ", 0.0, 0.0, 1.0)";
+          break;
+        case Type::float2_t:
+          wide_type = "vec4";
+          init_expr = "vec4(" + std::string(output.name) + ", 0.0, 1.0)";
+          break;
+        case Type::float3_t:
+          wide_type = "vec4";
+          init_expr = "vec4(" + std::string(output.name) + ", 1.0)";
+          break;
+        case Type::int_t:
+          wide_type = "ivec4";
+          init_expr = "ivec4(" + std::string(output.name) + ", 0, 0, 1)";
+          break;
+        case Type::int2_t:
+          wide_type = "ivec4";
+          init_expr = "ivec4(" + std::string(output.name) + ", 0, 1)";
+          break;
+        case Type::int3_t:
+          wide_type = "ivec4";
+          init_expr = "ivec4(" + std::string(output.name) + ", 1)";
+          break;
+        case Type::uint_t:
+          wide_type = "uvec4";
+          init_expr = "uvec4(" + std::string(output.name) + ", 0u, 0u, 1u)";
+          break;
+        case Type::uint2_t:
+          wide_type = "uvec4";
+          init_expr = "uvec4(" + std::string(output.name) + ", 0u, 1u)";
+          break;
+        case Type::uint3_t:
+          wide_type = "uvec4";
+          init_expr = "uvec4(" + std::string(output.name) + ", 1u)";
+          break;
+        default:
+          break;
+      }
+      ss << to_glsl_type(output.type) << " " << output.name << ";\n";
+      ss << "layout(location = " << output.index << ") out " << wide_type << " " << out_var
+         << ";\n";
+      post_main += "  " + out_var + " = " + init_expr + ";\n";
+    }
+    else {
+      ss << "layout(location = " << output.index << ") out " << to_glsl_type(output.type) << " "
+         << output.name << ";\n";
+    }
   }
   ss << "\n";
 
-  if (!pre_main.empty()) {
-    std::string post_main;
+  if (!pre_main.empty() || !post_main.empty()) {
     ss << main_function_wrapper(pre_main, post_main);
   }
   return ss.str();
@@ -1361,6 +1977,21 @@ wgpu::RenderPipeline WGPUShader::get_or_create_render_pipeline(WGPUContext &ctx,
     ds.depthWriteEnabled = (st.write_mask & GPU_WRITE_DEPTH) ? wgpu::OptionalBool::True :
                                                                wgpu::OptionalBool::False;
     ds.depthCompare = to_wgpu_depth_compare(static_cast<GPUDepthTest>(st.depth_test));
+    if (wgpu_format_has_stencil(key.depth_format)) {
+      const GPUStencilTest st_test = static_cast<GPUStencilTest>(st.stencil_test);
+      const GPUStencilOp st_op = static_cast<GPUStencilOp>(st.stencil_op);
+      if (st_test != GPU_STENCIL_NONE || st_op != GPU_STENCIL_OP_NONE) {
+        fill_wgpu_stencil_faces(st_test, st_op, ds.stencilFront, ds.stencilBack);
+        ds.stencilReadMask = uint32_t(key.stencil_compare_mask);
+        ds.stencilWriteMask = (st.write_mask & GPU_WRITE_STENCIL) ?
+                                  uint32_t(key.stencil_write_mask) :
+                                  0u;
+      }
+      else {
+        ds.stencilReadMask = 0xFFu;
+        ds.stencilWriteMask = 0u;
+      }
+    }
     desc.depthStencil = &ds;
   }
 
@@ -1384,6 +2015,12 @@ wgpu::RenderPipeline WGPUShader::get_or_create_render_pipeline(WGPUContext &ctx,
   const bool use_blend = to_wgpu_blend_state(static_cast<GPUBlend>(st.blend), bs);
   for (uint32_t i = 0; i < key.color_count; i++) {
     color_targets[i].format = key.color_formats[i];
+    if (key.color_formats[i] == wgpu::TextureFormat::Undefined ||
+        (frag_output_mask_ & (1u << i)) == 0)
+    {
+      color_targets[i].writeMask = wgpu::ColorWriteMask::None;
+      continue;
+    }
     color_targets[i].writeMask = write_mask;
     /* Only float/unorm formats can be blended in WebGPU (not integer formats). */
     const bool is_int_fmt = (key.color_formats[i] == wgpu::TextureFormat::R8Sint ||
@@ -1454,6 +2091,41 @@ wgpu::BindGroup WGPUShader::create_bind_group(WGPUContext &ctx)
 
   std::vector<wgpu::BindGroupEntry> entries;
   entries.reserve(iface.bindings_.size());
+  std::vector<wgpu::Buffer> temp_buffers;
+
+  /* Track underlying wgpu::Texture handles bound as storage images in this bind group so we never
+   * bind the exact same texture as a sampled texture in the same synchronization scope (which
+   * WebGPU rejects with a usage conflict). */
+  std::unordered_set<const void *> storage_bound_textures;
+  for (const WGPUBindingDesc &bd : iface.bindings_) {
+    if (bd.kind == WGPUBindingKind::STORAGE_IMAGE && bd.blender_slot >= 0 &&
+        bd.blender_slot < GPU_MAX_IMAGE)
+    {
+      WGPUTexture *tex = state.images[bd.blender_slot];
+      const wgpu::TextureFormat expected_fmt = to_wgpu_storage_texture_format(bd.image_format);
+      const wgpu::TextureViewDimension expected_dim = to_wgpu_view_dim(bd.image_type);
+      if (tex && tex->wgpu_texture() && tex->wgpu_format() == expected_fmt &&
+          tex->wgpu_view_dim() == expected_dim && tex->has_storage_binding())
+      {
+        storage_bound_textures.insert(tex->wgpu_texture().Get());
+      }
+    }
+  }
+
+  /* Track writable SSBO buffers in this bind group so if a read-only SSBO slot aliases the exact
+   * same wgpu::Buffer (e.g. Lights_culled bound to both light_buf and light_buf_write), we make a
+   * GPU-side shadow copy for the read-only slot to satisfy WebGPU's non-aliasing rule. */
+  std::unordered_set<const void *> writable_ssbo_buffers;
+  for (const WGPUBindingDesc &bd : iface.bindings_) {
+    if (bd.kind == WGPUBindingKind::STORAGE_BUFFER && !bd.read_only && bd.blender_slot >= 0 &&
+        bd.blender_slot < int32_t(WGPU_MAX_SSBO_SLOTS))
+    {
+      const WGPUBufferBinding &b = state.ssbos[bd.blender_slot];
+      if (b.buffer) {
+        writable_ssbo_buffers.insert(b.buffer.Get());
+      }
+    }
+  }
 
   for (const WGPUBindingDesc &bd : iface.bindings_) {
     wgpu::BindGroupEntry e = {};
@@ -1491,9 +2163,32 @@ wgpu::BindGroup WGPUShader::create_bind_group(WGPUContext &ctx)
                                          state.ssbos[bd.blender_slot] :
                                          WGPUBufferBinding{};
         if (b.buffer) {
-          e.buffer = b.buffer;
-          e.offset = b.offset;
-          e.size = b.size;
+          if (bd.read_only && writable_ssbo_buffers.count(b.buffer.Get())) {
+            const uint64_t copy_size = std::max<uint64_t>(16, align_up(b.size, 4));
+            wgpu::BufferDescriptor sdesc = {};
+            sdesc.label = "wgpu_ro_ssbo_shadow";
+            sdesc.size = copy_size;
+            sdesc.usage = wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopyDst;
+            wgpu::Buffer shadow_buf = ctx.device().CreateBuffer(&sdesc);
+            if (shadow_buf) {
+              ctx.end_active_render_pass();
+              ctx.command_encoder().CopyBufferToBuffer(b.buffer, b.offset, shadow_buf, 0, b.size);
+              temp_buffers.push_back(shadow_buf);
+              e.buffer = shadow_buf;
+              e.offset = 0;
+              e.size = b.size;
+            }
+            else {
+              e.buffer = ctx.dummy_buffer();
+              e.offset = 0;
+              e.size = 256;
+            }
+          }
+          else {
+            e.buffer = b.buffer;
+            e.offset = b.offset;
+            e.size = b.size;
+          }
         }
         else {
           e.buffer = ctx.dummy_buffer();
@@ -1507,7 +2202,17 @@ wgpu::BindGroup WGPUShader::create_bind_group(WGPUContext &ctx)
                             bd.blender_slot < int32_t(WGPU_MAX_TEX_SLOTS)) ?
                                state.textures[bd.blender_slot] :
                                nullptr;
-        wgpu::TextureView view = tex ? tex->default_view_for_sampling() : nullptr;
+        const wgpu::TextureSampleType expected_st = to_wgpu_sample_type(bd.image_type);
+        const wgpu::TextureViewDimension expected_dim = to_wgpu_view_dim(bd.image_type);
+        wgpu::TextureView view = nullptr;
+        if (tex && tex->wgpu_texture() &&
+            !storage_bound_textures.count(tex->wgpu_texture().Get()) &&
+            tex->wgpu_view_dim() == expected_dim &&
+            wgpu_format_compatible_with_sample_type(
+                tex->wgpu_format(), tex->is_stencil_view(), expected_st))
+        {
+          view = tex->default_view_for_sampling();
+        }
         if (!view) {
           view = ctx.dummy_texture_view(bd.image_type);
         }
@@ -1535,9 +2240,16 @@ wgpu::BindGroup WGPUShader::create_bind_group(WGPUContext &ctx)
         WGPUTexture *tex = (bd.blender_slot >= 0 && bd.blender_slot < GPU_MAX_IMAGE) ?
                                state.images[bd.blender_slot] :
                                nullptr;
-        wgpu::TextureView view = tex ? tex->default_view() : nullptr;
+        const wgpu::TextureFormat expected_fmt = to_wgpu_storage_texture_format(bd.image_format);
+        const wgpu::TextureViewDimension expected_dim = to_wgpu_view_dim(bd.image_type);
+        wgpu::TextureView view = nullptr;
+        if (tex && tex->wgpu_format() == expected_fmt && tex->wgpu_view_dim() == expected_dim &&
+            tex->has_storage_binding())
+        {
+          view = tex->storage_view();
+        }
         if (!view) {
-          view = ctx.dummy_texture_view(bd.image_type);
+          view = ctx.dummy_storage_view(expected_fmt, expected_dim);
         }
         e.textureView = view;
         break;

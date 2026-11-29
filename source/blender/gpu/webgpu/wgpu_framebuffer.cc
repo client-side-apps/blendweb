@@ -4,6 +4,9 @@
 
 #include "wgpu_framebuffer.hh"
 
+#include "GPU_state.hh"
+#include "GPU_texture.hh"
+
 #include "wgpu_context.hh"
 #include "wgpu_texture.hh"
 
@@ -29,6 +32,9 @@ WGPUFrameBuffer::~WGPUFrameBuffer()
   }
   if (backbuffer_depth_) {
     backbuffer_depth_.Destroy();
+  }
+  if (dummy_color_) {
+    dummy_color_.Destroy();
   }
 }
 
@@ -107,19 +113,41 @@ void WGPUFrameBuffer::bind(bool enabled_srgb)
   }
   else {
     /* Update dimensions from first valid attachment. */
+    int new_w = width_;
+    int new_h = height_;
     for (int i = 0; i < GPU_FB_MAX_ATTACHMENT; i++) {
       if (attachments_[i].tex) {
         int3 sz = attachments_[i].tex->mip_size_get(attachments_[i].mip);
-        width_ = std::max(1, sz.x);
-        height_ = std::max(1, sz.y);
+        new_w = std::max(1, sz.x);
+        new_h = std::max(1, sz.y);
+        break;
+      }
+    }
+    const bool size_changed = (new_w != width_ || new_h != height_);
+    width_ = new_w;
+    height_ = new_h;
+    if (dirty_attachments_ || size_changed || viewport_[0][2] <= 0 || viewport_[0][3] <= 0) {
+      this->viewport_reset();
+      this->scissor_reset();
+      dirty_attachments_ = false;
+    }
+  }
+
+  bool fb_is_srgb = false;
+  if (!is_backbuffer_) {
+    for (int i = 0; i < GPU_FB_MAX_COLOR_ATTACHMENT; i++) {
+      if (attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex) {
+        fb_is_srgb = (attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex->format_flag_get() &
+                      GPU_FORMAT_SRGB) != 0;
         break;
       }
     }
   }
 
   srgb_enabled_ = enabled_srgb;
+  has_subpass_override_ = false;
   ctx->active_fb = this;
-  ctx->shader_builtin_srgb_transform = enabled_srgb ? 1 : 0;
+  ctx->shader_builtin_srgb_transform = (enabled_srgb && fb_is_srgb) ? 1 : 0;
   ctx->shader_builtin_srgb_is_dirty = true;
   dirty_state_ = true;
 }
@@ -310,9 +338,28 @@ void WGPUFrameBuffer::blit_to(GPUFrameBufferBits planes,
 }
 
 void WGPUFrameBuffer::subpass_transition_impl(
-    const GPUAttachmentState /*depth_attachment_state*/,
-    Span<GPUAttachmentState> /*color_attachment_states*/)
+    const GPUAttachmentState depth_attachment_state,
+    Span<GPUAttachmentState> color_attachment_states)
 {
+  WGPUContext *ctx = WGPUContext::get();
+  if (ctx) {
+    ctx->end_active_render_pass();
+  }
+
+  GPU_depth_mask(depth_attachment_state == GPU_ATTACHMENT_WRITE);
+
+  has_subpass_override_ = true;
+  subpass_color_states_.fill(GPU_ATTACHMENT_IGNORE);
+  for (int i = 0; i < int(color_attachment_states.size()) && i < GPU_FB_MAX_COLOR_ATTACHMENT; i++)
+  {
+    subpass_color_states_[i] = color_attachment_states[i];
+    if (color_attachment_states[i] == GPU_ATTACHMENT_READ) {
+      gpu::Texture *attach_tex = attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex;
+      if (attach_tex) {
+        GPU_texture_bind_ex(attach_tex, GPUSamplerState::default_sampler(), i);
+      }
+    }
+  }
 }
 
 void WGPUFrameBuffer::fill_pipeline_formats(uint32_t &r_color_count,
@@ -331,12 +378,16 @@ void WGPUFrameBuffer::fill_pipeline_formats(uint32_t &r_color_count,
 
   r_color_count = 0;
   for (int i = 0; i < GPU_FB_MAX_COLOR_ATTACHMENT; i++) {
-    if (attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex) {
+    const bool enabled = !has_subpass_override_ ||
+                         subpass_color_states_[i] == GPU_ATTACHMENT_WRITE;
+    if (enabled && attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex) {
       r_color_count = uint32_t(i + 1);
     }
   }
   for (uint32_t i = 0; i < r_color_count; i++) {
-    if (attachments_[GPU_FB_COLOR_ATTACHMENT0 + int(i)].tex) {
+    const bool enabled = !has_subpass_override_ ||
+                         subpass_color_states_[i] == GPU_ATTACHMENT_WRITE;
+    if (enabled && attachments_[GPU_FB_COLOR_ATTACHMENT0 + int(i)].tex) {
       auto *tex = static_cast<WGPUTexture *>(attachments_[GPU_FB_COLOR_ATTACHMENT0 + int(i)].tex);
       r_color_formats[i] = tex->wgpu_format();
     }
@@ -349,6 +400,13 @@ void WGPUFrameBuffer::fill_pipeline_formats(uint32_t &r_color_count,
   if (d_att.tex) {
     auto *dtex = static_cast<WGPUTexture *>(d_att.tex);
     r_depth_format = dtex->wgpu_format();
+  }
+
+  /* WebGPU forbids render passes/pipelines with zero color and zero depth attachments
+   * (used by attachment-less rasterizers such as eevee_shadow_tag_update). */
+  if (r_color_count == 0 && r_depth_format == wgpu::TextureFormat::Undefined) {
+    r_color_count = 1;
+    r_color_formats[0] = wgpu::TextureFormat::R8Unorm;
   }
 }
 
@@ -380,13 +438,17 @@ wgpu::RenderPassEncoder WGPUFrameBuffer::begin_render_pass(WGPUContext &ctx)
   }
   else {
     for (int i = 0; i < GPU_FB_MAX_COLOR_ATTACHMENT; i++) {
-      if (attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex) {
+      const bool enabled = !has_subpass_override_ ||
+                           subpass_color_states_[i] == GPU_ATTACHMENT_WRITE;
+      if (enabled && attachments_[GPU_FB_COLOR_ATTACHMENT0 + i].tex) {
         color_count = uint32_t(i + 1);
       }
     }
     for (uint32_t i = 0; i < color_count; i++) {
+      const bool enabled = !has_subpass_override_ ||
+                           subpass_color_states_[i] == GPU_ATTACHMENT_WRITE;
       const GPUAttachment &att = attachments_[GPU_FB_COLOR_ATTACHMENT0 + int(i)];
-      if (!att.tex) {
+      if (!enabled || !att.tex) {
         continue;
       }
       auto *tex = static_cast<WGPUTexture *>(att.tex);
@@ -437,7 +499,33 @@ wgpu::RenderPassEncoder WGPUFrameBuffer::begin_render_pass(WGPUContext &ctx)
   }
 
   if (color_count == 0 && !has_ds) {
-    return nullptr;
+    const uint32_t dw = uint32_t(std::max(1, width_));
+    const uint32_t dh = uint32_t(std::max(1, height_));
+    if (!dummy_color_view_ || dummy_color_w_ != dw || dummy_color_h_ != dh) {
+      if (dummy_color_) {
+        dummy_color_.Destroy();
+      }
+      wgpu::TextureDescriptor tdesc = {};
+      tdesc.label = "wgpu_fb_empty_dummy_color";
+      tdesc.dimension = wgpu::TextureDimension::e2D;
+      tdesc.size = {dw, dh, 1};
+      tdesc.mipLevelCount = 1;
+      tdesc.sampleCount = 1;
+      tdesc.format = wgpu::TextureFormat::R8Unorm;
+      tdesc.usage = wgpu::TextureUsage::RenderAttachment;
+      dummy_color_ = ctx.device().CreateTexture(&tdesc);
+      dummy_color_view_ = dummy_color_ ? dummy_color_.CreateView() : nullptr;
+      dummy_color_w_ = dw;
+      dummy_color_h_ = dh;
+    }
+    if (!dummy_color_view_) {
+      return nullptr;
+    }
+    color_count = 1;
+    color_atts[0].view = dummy_color_view_;
+    color_atts[0].loadOp = wgpu::LoadOp::Clear;
+    color_atts[0].storeOp = wgpu::StoreOp::Discard;
+    color_atts[0].clearValue = {0.0, 0.0, 0.0, 0.0};
   }
 
   desc.colorAttachmentCount = color_count;

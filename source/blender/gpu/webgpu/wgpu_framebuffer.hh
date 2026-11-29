@@ -77,6 +77,12 @@ class WGPUFrameBuffer : public FrameBuffer {
   wgpu::TextureView backbuffer_depth_view_;
   wgpu::TextureFormat backbuffer_depth_format_ = wgpu::TextureFormat::Depth24PlusStencil8;
 
+  /* Lazy dummy color attachment for attachment-less framebuffers (e.g. shadow tag update). */
+  wgpu::Texture dummy_color_;
+  wgpu::TextureView dummy_color_view_;
+  uint32_t dummy_color_w_ = 0;
+  uint32_t dummy_color_h_ = 0;
+
   /* Pending clear state applied on the next render pass. */
   std::array<bool, GPU_FB_MAX_COLOR_ATTACHMENT> pending_color_clear_ = {};
   std::array<double4, GPU_FB_MAX_COLOR_ATTACHMENT> pending_color_value_ = {};
@@ -85,6 +91,10 @@ class WGPUFrameBuffer : public FrameBuffer {
   bool pending_stencil_clear_ = false;
   uint32_t pending_stencil_value_ = 0;
   std::array<GPULoadStore, GPU_FB_MAX_ATTACHMENT> load_store_ = {};
+
+  /* Active subpass attachment transition state (reset on bind/clear). */
+  bool has_subpass_override_ = false;
+  std::array<GPUAttachmentState, GPU_FB_MAX_COLOR_ATTACHMENT> subpass_color_states_ = {};
 };
 
 }  // namespace blender::gpu

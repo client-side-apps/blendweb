@@ -340,6 +340,53 @@ inline wgpu::CompareFunction to_wgpu_depth_compare(GPUDepthTest test)
   }
 }
 
+inline wgpu::CompareFunction to_wgpu_stencil_compare(GPUStencilTest test)
+{
+  switch (test) {
+    case GPU_STENCIL_EQUAL:
+      return wgpu::CompareFunction::Equal;
+    case GPU_STENCIL_NEQUAL:
+      return wgpu::CompareFunction::NotEqual;
+    case GPU_STENCIL_ALWAYS:
+    case GPU_STENCIL_NONE:
+    default:
+      return wgpu::CompareFunction::Always;
+  }
+}
+
+inline void fill_wgpu_stencil_faces(GPUStencilTest test,
+                                    GPUStencilOp op,
+                                    wgpu::StencilFaceState &front,
+                                    wgpu::StencilFaceState &back)
+{
+  const wgpu::CompareFunction cmp = to_wgpu_stencil_compare(test);
+  front.compare = cmp;
+  front.failOp = wgpu::StencilOperation::Keep;
+  front.depthFailOp = wgpu::StencilOperation::Keep;
+  front.passOp = wgpu::StencilOperation::Keep;
+
+  switch (op) {
+    case GPU_STENCIL_OP_REPLACE:
+      front.passOp = wgpu::StencilOperation::Replace;
+      back = front;
+      break;
+    case GPU_STENCIL_OP_COUNT_DEPTH_PASS:
+      front.passOp = wgpu::StencilOperation::DecrementWrap;
+      back = front;
+      back.passOp = wgpu::StencilOperation::IncrementWrap;
+      break;
+    case GPU_STENCIL_OP_COUNT_DEPTH_FAIL:
+      front.depthFailOp = wgpu::StencilOperation::IncrementWrap;
+      back = front;
+      back.depthFailOp = wgpu::StencilOperation::DecrementWrap;
+      break;
+    case GPU_STENCIL_OP_NONE:
+    default:
+      back = front;
+      break;
+  }
+}
+
 inline wgpu::CullMode to_wgpu_cull_mode(GPUFaceCullTest cull)
 {
   switch (cull) {

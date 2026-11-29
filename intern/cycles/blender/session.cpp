@@ -972,6 +972,12 @@ void BlenderSession::view_draw(const int w, const int h)
     tag_update();
   }
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (session->step_emscripten()) {
+    tag_redraw();
+  }
+#endif
+
   /* update status and progress for 3d view draw */
   update_status_progress();
 

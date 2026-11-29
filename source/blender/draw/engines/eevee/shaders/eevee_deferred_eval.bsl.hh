@@ -146,7 +146,7 @@ void light_eval_frag([[resource_table]] LightEval &srt,
 
   light::EvalCtx<false> ctx;
   /* Unroll light stack array assignments to avoid non-constant indexing. */
-  for (uint i = 0u; i < 3; i++) [[unroll]] {
+  for (int i = 0; i < 3; i++) [[unroll]] {
     if (lrt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
       ctx.stack.cl[i] = light_eval_context_create(util_tx, gbuf.layer[i], V);
     }
@@ -201,7 +201,7 @@ void light_eval_frag([[resource_table]] LightEval &srt,
   if (srt.render_pass_shadow_id != -1) {
     float3 radiance_shadowed = float3(0);
     float3 radiance_unshadowed = float3(0);
-    for (uint i = 0u; i < 3; i++) [[unroll]] {
+    for (int i = 0; i < 3; i++) [[unroll]] {
       if (lrt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
         if (i < closure_count) {
           radiance_shadowed += ctx.stack.cl[i].light_shadowed;
@@ -222,7 +222,7 @@ void light_eval_frag([[resource_table]] LightEval &srt,
 
     uint3 bin_indices = gbuf.header.bin_index_per_layer();
 
-    for (uint i = 0u; i < 3; i++) [[unroll]] {
+    for (int i = 0; i < 3; i++) [[unroll]] {
       if (lrt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
         if (i < closure_count) {
           float3 indirect_light = lightprobes.eval(util_tx, samp, gbuf.layer[i], P, V, thickness);
@@ -241,7 +241,7 @@ void light_eval_frag([[resource_table]] LightEval &srt,
   else {
     uint3 bin_indices = gbuf.header.bin_index_per_layer();
 
-    for (uint i = 0u; i < 3; i++) [[unroll]] {
+    for (int i = 0; i < 3; i++) [[unroll]] {
       if (lrt.constants.light_closure_eval_count_reflect > i) [[static_branch]] {
         if (i < closure_count) {
           float3 direct_light = ctx.stack.cl[i].light_shadowed;

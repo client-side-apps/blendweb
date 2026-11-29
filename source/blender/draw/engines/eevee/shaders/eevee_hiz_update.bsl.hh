@@ -98,12 +98,28 @@ void update_main([[resource_table]] Update &srt,
   float4 samp;
 
   if (srt.use_layer) [[static_branch]] {
+#ifdef GPU_WEBGPU
+    int2 max_co = textureSize(srt.depth_layered_tx, 0).xy - 1;
+    samp.x = texelFetch(srt.depth_layered_tx, int3(min(src_px + int2(0, 1), max_co), srt.layer_id), 0).x;
+    samp.y = texelFetch(srt.depth_layered_tx, int3(min(src_px + int2(1, 1), max_co), srt.layer_id), 0).x;
+    samp.z = texelFetch(srt.depth_layered_tx, int3(min(src_px + int2(1, 0), max_co), srt.layer_id), 0).x;
+    samp.w = texelFetch(srt.depth_layered_tx, int3(min(src_px + int2(0, 0), max_co), srt.layer_id), 0).x;
+#else
     float2 samp_co = float2(src_px + 1) / float2(textureSize(srt.depth_layered_tx, 0).xy);
     samp = textureGather(srt.depth_layered_tx, float3(samp_co, float(srt.layer_id)));
+#endif
   }
   else {
+#ifdef GPU_WEBGPU
+    int2 max_co = textureSize(srt.depth_tx, 0).xy - 1;
+    samp.x = texelFetch(srt.depth_tx, min(src_px + int2(0, 1), max_co), 0).x;
+    samp.y = texelFetch(srt.depth_tx, min(src_px + int2(1, 1), max_co), 0).x;
+    samp.z = texelFetch(srt.depth_tx, min(src_px + int2(1, 0), max_co), 0).x;
+    samp.w = texelFetch(srt.depth_tx, min(src_px + int2(0, 0), max_co), 0).x;
+#else
     float2 samp_co = float2(src_px + 1) / float2(textureSize(srt.depth_tx, 0));
     samp = textureGather(srt.depth_tx, samp_co);
+#endif
   }
 
   samp = reverse_z::read(samp);

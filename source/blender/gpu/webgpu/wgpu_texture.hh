@@ -39,9 +39,25 @@ class WGPUTexture : public Texture {
   {
     return wgpu_format_;
   }
+  wgpu::TextureViewDimension wgpu_view_dim() const
+  {
+    return wgpu_view_dim_;
+  }
+  bool has_storage_binding() const
+  {
+    return has_storage_binding_;
+  }
+  bool is_stencil_view() const
+  {
+    return is_stencil_view_;
+  }
   wgpu::TextureView default_view() const
   {
     return default_view_;
+  }
+  wgpu::TextureView storage_view() const
+  {
+    return storage_view_ ? storage_view_ : default_view_;
   }
   wgpu::TextureView default_view_for_sampling() const
   {
@@ -58,10 +74,13 @@ class WGPUTexture : public Texture {
   wgpu::Texture texture_;
   wgpu::TextureView default_view_;
   wgpu::TextureView sample_view_;
+  wgpu::TextureView storage_view_;
   wgpu::TextureFormat wgpu_format_ = wgpu::TextureFormat::RGBA8Unorm;
   wgpu::TextureDimension wgpu_dim_ = wgpu::TextureDimension::e2D;
   wgpu::TextureViewDimension wgpu_view_dim_ = wgpu::TextureViewDimension::e2D;
   bool owns_texture_ = true;
+  bool has_storage_binding_ = false;
+  bool is_stencil_view_ = false;
   int view_mip_start_ = 0;
   int view_mip_len_ = 1;
   int view_layer_len_ = 1;

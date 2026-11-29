@@ -60,16 +60,16 @@ struct TilemapBoundsCtx {
   {
     LightData light = srt.light_data.light_buf[l_index];
 
-    if (light.tilemap_index == LIGHT_NO_SHADOW) {
-      return;
-    }
+    const bool has_shadow = (light.tilemap_index != LIGHT_NO_SHADOW);
 
     float local_min = FLT_MAX;
     float local_max = -FLT_MAX;
-    for (int i = 0; i < 8; i++) {
-      float z = dot(box.corners[i].xyz, -light.z_axis());
-      local_min = min(local_min, z);
-      local_max = max(local_max, z);
+    if (has_shadow) {
+      for (int i = 0; i < 8; i++) {
+        float z = dot(box.corners[i].xyz, -light.z_axis());
+        local_min = min(local_min, z);
+        local_max = max(local_max, z);
+      }
     }
 
     if (local_id == 0u) {
@@ -83,7 +83,7 @@ struct TilemapBoundsCtx {
     local_min -= abs(local_min) * 0.01f;
     local_max += abs(local_max) * 0.01f;
 
-    if (is_valid) {
+    if (has_shadow && is_valid) {
       /* Intermediate result. Min/Max of a compute group. */
       atomicMin(srt.global_min, floatBitsToOrderedInt(local_min));
       atomicMax(srt.global_max, floatBitsToOrderedInt(local_max));
@@ -91,7 +91,7 @@ struct TilemapBoundsCtx {
 
     barrier();
 
-    if (local_id == 0u) {
+    if (has_shadow && local_id == 0u) {
       /* Final result. Min/Max of the whole dispatch. */
       atomicMin(srt.light_buf_write[l_index].clip_near, srt.global_min);
       atomicMax(srt.light_buf_write[l_index].clip_far, srt.global_max);

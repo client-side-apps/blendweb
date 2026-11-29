@@ -69,6 +69,8 @@ void WGPUBatch::draw(int v_first, int v_count, int i_first, int i_count)
   /* Build vertex buffer layouts matching shader attributes. */
   WGPUPipelineKey key = {};
   key.state_data = ctx->state_manager->state.data;
+  key.stencil_compare_mask = ctx->state_manager->mutable_state.stencil_compare_mask;
+  key.stencil_write_mask = ctx->state_manager->mutable_state.stencil_write_mask;
   fb->fill_pipeline_formats(key.color_count, key.color_formats, key.depth_format);
 
   std::array<wgpu::Buffer, 8> bound_vbs = {};
@@ -248,6 +250,7 @@ void WGPUBatch::draw(int v_first, int v_count, int i_first, int i_count)
     return;
   }
   pass.SetPipeline(pipeline);
+  pass.SetStencilReference(uint32_t(ctx->state_manager->mutable_state.stencil_reference));
   pass.SetBindGroup(0, bg);
   for (uint32_t i = 0; i < vb_slot_count; i++) {
     pass.SetVertexBuffer(i, bound_vbs[i], bound_vb_offsets[i]);
@@ -289,6 +292,8 @@ void WGPUBatch::draw_indirect(gpu::StorageBuf *indirect_buf, intptr_t offset)
 
   WGPUPipelineKey key = {};
   key.state_data = ctx->state_manager->state.data;
+  key.stencil_compare_mask = ctx->state_manager->mutable_state.stencil_compare_mask;
+  key.stencil_write_mask = ctx->state_manager->mutable_state.stencil_write_mask;
   fb->fill_pipeline_formats(key.color_count, key.color_formats, key.depth_format);
   key.topology = to_wgpu_topology(prim_type);
 
@@ -372,6 +377,7 @@ void WGPUBatch::draw_indirect(gpu::StorageBuf *indirect_buf, intptr_t offset)
     return;
   }
   pass.SetPipeline(pipeline);
+  pass.SetStencilReference(uint32_t(ctx->state_manager->mutable_state.stencil_reference));
   pass.SetBindGroup(0, bg);
   for (uint32_t i = 0; i < vb_slot_count; i++) {
     pass.SetVertexBuffer(i, bound_vbs[i], 0);

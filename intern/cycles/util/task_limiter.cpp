@@ -29,6 +29,21 @@ static size_t default_memory_limit()
 
 size_t TaskLimiter::memory_limit_ = default_memory_limit();
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+
+bool TaskLimiter::execute(const size_t /*memory_size*/,
+                          const std::function<void()> &task,
+                          const std::function<bool()> &cancel)
+{
+  if (cancel && cancel()) {
+    return false;
+  }
+  task();
+  return true;
+}
+
+#else
+
 namespace {
 
 uint default_max_threads()
@@ -127,6 +142,8 @@ bool TaskLimiter::execute(const size_t memory_size,
 
   return executed;
 }
+
+#endif
 
 size_t TaskLimiter::set_memory_limit(const size_t memory_limit)
 {

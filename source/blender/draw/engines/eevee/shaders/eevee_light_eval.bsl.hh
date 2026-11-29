@@ -117,7 +117,7 @@ template<bool is_transmission> struct EvalCtx {
     const UtilityTexture &util = srt.utility_tx;
     const auto &util_tx = util.utility_tx;
 
-    for (uint i = 0u; i < 3; i++) [[unroll]] {
+    for (int i = 0; i < 3; i++) [[unroll]] {
       if constexpr (is_transmission) {
         if (srt.constants.light_closure_eval_count_transmit > i) [[static_branch]] {
           eval_single_closure(util_tx, light, lv, shape, stack.cl[i], attenuation, shadow);

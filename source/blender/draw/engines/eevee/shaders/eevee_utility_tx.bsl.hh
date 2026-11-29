@@ -13,7 +13,9 @@ struct UtilityTexture {
   /* Fetch texel. Repeat extend mode if above range. */
   float4 fetch(float2 texel, float layer) const
   {
-    return texelFetch(utility_tx, int3(int2(texel) % UTIL_TEX_SIZE, int(layer)), 0);
+    int2 t = int2(texel);
+    int2 wrapped = t - (t / int2(UTIL_TEX_SIZE)) * int2(UTIL_TEX_SIZE);
+    return texelFetch(utility_tx, int3(wrapped, int(layer)), 0);
   }
 
   /* Sample at uv position. Filtered & extend mode enabled. */
@@ -47,8 +49,8 @@ struct UtilityTexture {
     uv = uv * UTIL_TEX_UV_SCALE + UTIL_TEX_UV_BIAS;
     layer = layer * UTIL_BSDF_LAYER_COUNT + UTIL_BSDF_LAYER;
 
-    float layer_floored;
-    float interp = modf(layer, layer_floored);
+    float layer_floored = floor(layer);
+    float interp = layer - layer_floored;
 
     float4 tex_low = textureLod(utility_tx, float3(uv, layer_floored), 0.0f);
     float4 tex_high = textureLod(utility_tx, float3(uv, layer_floored + 1.0f), 0.0f);

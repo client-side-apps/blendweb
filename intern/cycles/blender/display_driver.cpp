@@ -593,6 +593,7 @@ GraphicsInteropDevice BlenderDisplayDriver::graphics_interop_get_device()
     case blender::GPU_BACKEND_METAL:
       interop_device.type = GraphicsInteropDevice::METAL;
       break;
+    case blender::GPU_BACKEND_WEBGPU:
     case blender::GPU_BACKEND_NONE:
     case blender::GPU_BACKEND_ANY:
       interop_device.type = GraphicsInteropDevice::NONE;
@@ -620,6 +621,7 @@ void BlenderDisplayDriver::graphics_interop_update_buffer()
       case blender::GPU_BACKEND_METAL:
         type = GraphicsInteropDevice::METAL;
         break;
+      case blender::GPU_BACKEND_WEBGPU:
       case blender::GPU_BACKEND_NONE:
       case blender::GPU_BACKEND_ANY:
         break;
@@ -835,6 +837,16 @@ void BlenderDisplayDriver::draw(const Params &params)
 
 void BlenderDisplayDriver::gpu_context_create()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  /* In single-threaded Emscripten, Cycles updates and draws on the main thread sharing the
+   * active WebGPU device. Creating a second GPUContext and switching contexts during view_draw
+   * would trigger DRW_gpu_context_release() -> GPU_framebuffer_restore() and unbind view_fb. */
+  if (!gpu_resources_create()) {
+    LOG_ERROR << "Error creating GPU resources for Display Driver.";
+    return;
+  }
+  return;
+#else
   if (!RE_engine_gpu_context_create(&b_engine_)) {
     LOG_ERROR << "Error creating GPU context.";
     return;
@@ -845,31 +857,52 @@ void BlenderDisplayDriver::gpu_context_create()
     LOG_ERROR << "Error creating GPU resources for Display Driver.";
     return;
   }
+#endif
 }
 
 bool BlenderDisplayDriver::gpu_context_enable()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return true;
+#else
   return RE_engine_gpu_context_enable(&b_engine_);
+#endif
 }
 
 void BlenderDisplayDriver::gpu_context_disable()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return;
+#else
   RE_engine_gpu_context_disable(&b_engine_);
+#endif
 }
 
 void BlenderDisplayDriver::gpu_context_destroy()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return;
+#else
   RE_engine_gpu_context_destroy(&b_engine_);
+#endif
 }
 
 void BlenderDisplayDriver::gpu_context_lock()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return;
+#else
   RE_engine_gpu_context_lock(&b_engine_);
+#endif
 }
 
 void BlenderDisplayDriver::gpu_context_unlock()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  return;
+#else
   RE_engine_gpu_context_unlock(&b_engine_);
+#endif
 }
 
 bool BlenderDisplayDriver::gpu_resources_create()

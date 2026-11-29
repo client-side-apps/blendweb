@@ -256,13 +256,33 @@ void WGPUContext::init_internal_resources()
     dummy_view_depth_array_ = dummy_tex_depth_.CreateView(&vd);
   }
 
-  dummy_tex_uint_2d_ = make_tex(
-      wgpu::TextureDimension::e2D, 1, 1, 1, wgpu::TextureFormat::RGBA8Uint, sample_usage);
-  dummy_view_uint_2d_ = dummy_tex_uint_2d_.CreateView();
+  dummy_tex_uint_2d_ = make_tex(wgpu::TextureDimension::e2D,
+                                1,
+                                1,
+                                1,
+                                wgpu::TextureFormat::RGBA8Uint,
+                                sample_usage | wgpu::TextureUsage::StorageBinding);
+  {
+    wgpu::TextureViewDescriptor vd = {};
+    vd.dimension = wgpu::TextureViewDimension::e2D;
+    dummy_view_uint_2d_ = dummy_tex_uint_2d_.CreateView(&vd);
+    vd.dimension = wgpu::TextureViewDimension::e2DArray;
+    dummy_view_uint_2d_array_ = dummy_tex_uint_2d_.CreateView(&vd);
+  }
 
-  dummy_tex_sint_2d_ = make_tex(
-      wgpu::TextureDimension::e2D, 1, 1, 1, wgpu::TextureFormat::RGBA8Sint, sample_usage);
-  dummy_view_sint_2d_ = dummy_tex_sint_2d_.CreateView();
+  dummy_tex_sint_2d_ = make_tex(wgpu::TextureDimension::e2D,
+                                1,
+                                1,
+                                1,
+                                wgpu::TextureFormat::RGBA8Sint,
+                                sample_usage | wgpu::TextureUsage::StorageBinding);
+  {
+    wgpu::TextureViewDescriptor vd = {};
+    vd.dimension = wgpu::TextureViewDimension::e2D;
+    dummy_view_sint_2d_ = dummy_tex_sint_2d_.CreateView(&vd);
+    vd.dimension = wgpu::TextureViewDimension::e2DArray;
+    dummy_view_sint_2d_array_ = dummy_tex_sint_2d_.CreateView(&vd);
+  }
 }
 
 void WGPUContext::init_blit_resources()
@@ -580,12 +600,16 @@ wgpu::TextureView WGPUContext::dummy_texture_view(shader::ImageType type)
     case ImageType::Uint1D:
       return dummy_view_1d_;
     case ImageType::Float2DArray:
-    case ImageType::Int2DArray:
-    case ImageType::Uint2DArray:
     case ImageType::Float1DArray:
-    case ImageType::Int1DArray:
-    case ImageType::Uint1DArray:
       return dummy_view_2d_array_;
+    case ImageType::Uint2DArray:
+    case ImageType::Uint1DArray:
+    case ImageType::AtomicUint2DArray:
+      return dummy_view_uint_2d_array_;
+    case ImageType::Int2DArray:
+    case ImageType::Int1DArray:
+    case ImageType::AtomicInt2DArray:
+      return dummy_view_sint_2d_array_;
     case ImageType::Float3D:
     case ImageType::Int3D:
     case ImageType::Uint3D:
@@ -609,12 +633,53 @@ wgpu::TextureView WGPUContext::dummy_texture_view(shader::ImageType type)
     case ImageType::Depth2DArray:
       return dummy_view_depth_array_;
     case ImageType::Uint2D:
+    case ImageType::AtomicUint2D:
       return dummy_view_uint_2d_;
     case ImageType::Int2D:
+    case ImageType::AtomicInt2D:
       return dummy_view_sint_2d_;
     default:
       return dummy_view_2d_;
   }
+}
+
+wgpu::TextureView WGPUContext::dummy_storage_view(wgpu::TextureFormat fmt,
+                                                  wgpu::TextureViewDimension dim)
+{
+  const uint64_t key = (uint64_t(fmt) << 8) | uint64_t(dim);
+  auto it = dummy_storage_views_.find(key);
+  if (it != dummy_storage_views_.end()) {
+    return it->second;
+  }
+  wgpu::TextureDescriptor td = {};
+  td.label = "DummyStorageTex";
+  td.dimension = (dim == wgpu::TextureViewDimension::e1D) ? wgpu::TextureDimension::e1D :
+                 (dim == wgpu::TextureViewDimension::e3D) ? wgpu::TextureDimension::e3D :
+                                                            wgpu::TextureDimension::e2D;
+  const uint32_t layers = (dim == wgpu::TextureViewDimension::Cube ||
+                           dim == wgpu::TextureViewDimension::CubeArray) ?
+                              6u :
+                              1u;
+  td.size = {1, 1, layers};
+  td.mipLevelCount = 1;
+  td.sampleCount = 1;
+  td.format = fmt;
+  td.usage = wgpu::TextureUsage::StorageBinding | wgpu::TextureUsage::TextureBinding |
+             wgpu::TextureUsage::CopyDst;
+  wgpu::Texture tex = device_.CreateTexture(&td);
+  wgpu::TextureViewDescriptor vd = {};
+  vd.format = fmt;
+  vd.dimension = dim;
+  vd.baseMipLevel = 0;
+  vd.mipLevelCount = 1;
+  vd.baseArrayLayer = 0;
+  vd.arrayLayerCount = (td.dimension == wgpu::TextureDimension::e3D) ? 1u : layers;
+  wgpu::TextureView view = tex ? tex.CreateView(&vd) : dummy_view_2d_;
+  if (tex) {
+    dummy_storage_textures_[key] = tex;
+    dummy_storage_views_[key] = view;
+  }
+  return view;
 }
 
 wgpu::Sampler WGPUContext::get_sampler(GPUSamplerState state, bool compare, bool filterable)

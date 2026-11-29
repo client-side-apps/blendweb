@@ -72,12 +72,15 @@ void tilemap_finalize_main([[resource_table]] TilemapFinalize &srt,
 
   srt.lod_rendered = 0u;
 
-  for (int lod = lod_max; lod >= 0; lod--) {
+  for (int lod = SHADOW_TILEMAP_LOD; lod >= 0; lod--) {
+    const bool lod_active = (lod <= lod_max);
     int2 tile_co_lod = tile_co >> lod;
-    int tile_index = shadow_tile_offset(uint2(tile_co_lod), tilemap_data.tiles_index, lod);
+    int tile_index = lod_active ?
+                         shadow_tile_offset(uint2(tile_co_lod), tilemap_data.tiles_index, lod) :
+                         0;
 
     /* Compute update area. */
-    if (local_index == 0u) {
+    if (lod_active && local_index == 0u) {
       srt.rect_min_x = SHADOW_TILEMAP_RES;
       srt.rect_min_y = SHADOW_TILEMAP_RES;
       srt.rect_max_x = 0;
@@ -86,27 +89,29 @@ void tilemap_finalize_main([[resource_table]] TilemapFinalize &srt,
 
     barrier();
 
-    ShadowTileData tile = shadow_tile_unpack(srt.tiles_buf[tile_index]);
-    bool lod_valid_thread = all(equal(tile_co, tile_co_lod << lod));
-    bool do_page_render = tile.is_used && tile.do_update && lod_valid_thread;
-    if (do_page_render) {
-      atomicMin(srt.rect_min_x, tile_co_lod.x);
-      atomicMin(srt.rect_min_y, tile_co_lod.y);
-      atomicMax(srt.rect_max_x, tile_co_lod.x + 1);
-      atomicMax(srt.rect_max_y, tile_co_lod.y + 1);
+    if (lod_active) {
+      ShadowTileData tile = shadow_tile_unpack(srt.tiles_buf[tile_index]);
+      bool lod_valid_thread = all(equal(tile_co, tile_co_lod << lod));
+      bool do_page_render = tile.is_used && tile.do_update && lod_valid_thread;
+      if (do_page_render) {
+        atomicMin(srt.rect_min_x, tile_co_lod.x);
+        atomicMin(srt.rect_min_y, tile_co_lod.y);
+        atomicMax(srt.rect_max_x, tile_co_lod.x + 1);
+        atomicMax(srt.rect_max_y, tile_co_lod.y + 1);
+      }
     }
 
     barrier();
 
-    int2 rect_min = int2(srt.rect_min_x, srt.rect_min_y);
-    int2 rect_max = int2(srt.rect_max_x, srt.rect_max_y);
+    if (lod_active && local_index == 0u) {
+      int2 rect_min = int2(srt.rect_min_x, srt.rect_min_y);
+      int2 rect_max = int2(srt.rect_max_x, srt.rect_max_y);
 
-    int viewport_index = viewport_select(rect_max - rect_min);
-    viewport_index = srt.use_multi_viewport ? viewport_index : SHADOW_TILEMAP_LOD;
-    int2 viewport_size = shadow_viewport_size_get(uint(viewport_index));
+      int viewport_index = viewport_select(rect_max - rect_min);
+      viewport_index = srt.use_multi_viewport ? viewport_index : SHADOW_TILEMAP_LOD;
+      int2 viewport_size = shadow_viewport_size_get(uint(viewport_index));
 
-    /* Issue one view if there is an update in the LOD. */
-    if (local_index == 0u) {
+      /* Issue one view if there is an update in the LOD. */
       bool lod_has_update = rect_min.x < rect_max.x;
       if (lod_has_update) {
         int view_index = atomicAdd(srt.statistics_buf.view_needed_count, 1);
@@ -253,7 +258,8 @@ void rendermap_finalize_main([[resource_table]] RendermapFinalize &srt,
      * always cover the whole mip. This is because the viewport cannot be bigger than the mip
      * level itself. */
     int lod_res = SHADOW_TILEMAP_RES >> lod;
-    int2 relative_tile_co = (viewport_tile_co + lod_res) % lod_res;
+    int2 rel_sum = viewport_tile_co + int2(lod_res);
+    int2 relative_tile_co = rel_sum - (rel_sum / int2(lod_res)) * int2(lod_res);
     if (all(lessThan(relative_tile_co, viewport_size))) {
       if (tile.is_used && tile.do_update) {
         uint page_packed = shadow_page_pack(tile.page);

@@ -144,7 +144,55 @@ bool WGPUTexture::init_internal()
     return false;
   }
 
-  wgpu_format_ = to_wgpu_texture_format(format_, ctx->has_depth32_stencil8());
+  if (gpu_image_usage_flags_ & GPU_TEXTURE_USAGE_SHADER_WRITE) {
+    /* Promote texture formats that core WebGPU forbids for StorageBinding to storage-compatible,
+     * renderable, filterable equivalents (matching to_wgpu_storage_texture_format in wgpu_shader.cc). */
+    switch (format_) {
+      case TextureFormat::SFLOAT_16:
+      case TextureFormat::UNORM_16:
+      case TextureFormat::SNORM_16:
+        wgpu_format_ = wgpu::TextureFormat::R32Float;
+        break;
+      case TextureFormat::SFLOAT_16_16:
+      case TextureFormat::UNORM_16_16:
+      case TextureFormat::SNORM_16_16:
+      case TextureFormat::UFLOAT_11_11_10:
+      case TextureFormat::UFLOAT_9_9_9_EXP_5:
+      case TextureFormat::UNORM_10_10_10_2:
+        wgpu_format_ = wgpu::TextureFormat::RGBA16Float;
+        break;
+      case TextureFormat::UNORM_8:
+      case TextureFormat::UNORM_8_8:
+        wgpu_format_ = wgpu::TextureFormat::RGBA8Unorm;
+        break;
+      case TextureFormat::SNORM_8:
+      case TextureFormat::SNORM_8_8:
+        wgpu_format_ = wgpu::TextureFormat::RGBA8Snorm;
+        break;
+      case TextureFormat::UINT_8:
+      case TextureFormat::UINT_16:
+        wgpu_format_ = wgpu::TextureFormat::R32Uint;
+        break;
+      case TextureFormat::SINT_8:
+      case TextureFormat::SINT_16:
+        wgpu_format_ = wgpu::TextureFormat::R32Sint;
+        break;
+      case TextureFormat::UINT_8_8:
+      case TextureFormat::UINT_16_16:
+        wgpu_format_ = wgpu::TextureFormat::RG32Uint;
+        break;
+      case TextureFormat::SINT_8_8:
+      case TextureFormat::SINT_16_16:
+        wgpu_format_ = wgpu::TextureFormat::RG32Sint;
+        break;
+      default:
+        wgpu_format_ = to_wgpu_texture_format(format_, ctx->has_depth32_stencil8());
+        break;
+    }
+  }
+  else {
+    wgpu_format_ = to_wgpu_texture_format(format_, ctx->has_depth32_stencil8());
+  }
 
   uint32_t width = uint32_t(std::max(1, w_));
   uint32_t height = uint32_t(std::max(1, h_));
@@ -221,6 +269,7 @@ bool WGPUTexture::init_internal()
   if (!is_compressed && !is_snorm && !is_rgb9e5 && wgpu_dim_ == wgpu::TextureDimension::e2D) {
     usage |= wgpu::TextureUsage::RenderAttachment;
   }
+  has_storage_binding_ = false;
   if ((gpu_image_usage_flags_ & GPU_TEXTURE_USAGE_SHADER_WRITE) && !is_compressed &&
       !wgpu_format_is_depth(wgpu_format_) && wgpu_format_ != wgpu::TextureFormat::RGBA8UnormSrgb &&
       wgpu_format_ != wgpu::TextureFormat::RGB10A2Unorm &&
@@ -241,6 +290,7 @@ bool WGPUTexture::init_internal()
       wgpu_format_ != wgpu::TextureFormat::RG16Sint)
   {
     usage |= wgpu::TextureUsage::StorageBinding;
+    has_storage_binding_ = true;
   }
 
   wgpu::TextureDescriptor desc = {};
@@ -271,6 +321,16 @@ bool WGPUTexture::init_internal()
   vdesc.arrayLayerCount = (wgpu_dim_ == wgpu::TextureDimension::e3D) ? 1u : depth_or_layers;
   vdesc.aspect = wgpu::TextureAspect::All;
   default_view_ = texture_.CreateView(&vdesc);
+
+  if (has_storage_binding_) {
+    wgpu::TextureViewDescriptor stdesc = vdesc;
+    stdesc.baseMipLevel = 0;
+    stdesc.mipLevelCount = 1;
+    storage_view_ = texture_.CreateView(&stdesc);
+  }
+  else {
+    storage_view_ = nullptr;
+  }
 
   if (wgpu_format_is_depth(wgpu_format_)) {
     wgpu::TextureViewDescriptor sdesc = vdesc;
@@ -303,6 +363,7 @@ bool WGPUTexture::init_internal(gpu::Texture *src_, bool use_stencil)
   }
   texture_ = src->texture_;
   owns_texture_ = false;
+  has_storage_binding_ = src->has_storage_binding_;
   wgpu_format_ = src->wgpu_format_;
   wgpu_dim_ = src->wgpu_dim_;
 
@@ -340,9 +401,11 @@ bool WGPUTexture::init_internal(gpu::Texture *src_, bool use_stencil)
   vdesc.baseArrayLayer = uint32_t(view_layer_start_);
   vdesc.arrayLayerCount = (wgpu_dim_ == wgpu::TextureDimension::e3D) ? 1u :
                                                                        uint32_t(view_layer_len_);
+  is_stencil_view_ = false;
   if (use_stencil && wgpu_format_has_stencil(wgpu_format_)) {
     vdesc.format = wgpu::TextureFormat::Undefined;
     vdesc.aspect = wgpu::TextureAspect::StencilOnly;
+    is_stencil_view_ = true;
   }
   else if (wgpu_format_is_depth(wgpu_format_)) {
     vdesc.format = wgpu::TextureFormat::Undefined;
@@ -354,6 +417,16 @@ bool WGPUTexture::init_internal(gpu::Texture *src_, bool use_stencil)
 
   default_view_ = texture_.CreateView(&vdesc);
   sample_view_ = default_view_;
+  if (has_storage_binding_) {
+    wgpu::TextureViewDescriptor stdesc = vdesc;
+    stdesc.mipLevelCount = 1;
+    stdesc.aspect = wgpu::TextureAspect::All;
+    stdesc.format = wgpu_format_;
+    storage_view_ = texture_.CreateView(&stdesc);
+  }
+  else {
+    storage_view_ = nullptr;
+  }
   return bool(default_view_);
 }
 
@@ -375,7 +448,44 @@ wgpu::TextureView WGPUTexture::create_attachment_view(int mip, int layer) const
 
 void WGPUTexture::generate_mipmap()
 {
-  /* Mipmaps beyond level 0 are optional for Phase 1 UI/Workbench; no-op for now. */
+  WGPUContext *ctx = WGPUContext::get();
+  if (!ctx || !texture_ || wgpu_dim_ != wgpu::TextureDimension::e2D || view_mip_len_ <= 1) {
+    return;
+  }
+  if ((format_flag_ & GPU_FORMAT_COMPRESSED) != 0 || wgpu_format_is_depth(wgpu_format_)) {
+    return;
+  }
+  /* Only float/unorm renderable formats can be downsampled with the linear blit shader. */
+  switch (wgpu_format_) {
+    case wgpu::TextureFormat::R8Unorm:
+    case wgpu::TextureFormat::RG8Unorm:
+    case wgpu::TextureFormat::RGBA8Unorm:
+    case wgpu::TextureFormat::RGBA8UnormSrgb:
+    case wgpu::TextureFormat::BGRA8Unorm:
+    case wgpu::TextureFormat::RGB10A2Unorm:
+    case wgpu::TextureFormat::RG11B10Ufloat:
+    case wgpu::TextureFormat::R16Float:
+    case wgpu::TextureFormat::RG16Float:
+    case wgpu::TextureFormat::RGBA16Float:
+      break;
+    default:
+      return;
+  }
+
+  const int layers = std::max(1, view_layer_len_);
+  for (int mip = 1; mip < view_mip_len_; mip++) {
+    int3 dst_sz = mip_size_get(mip);
+    const int dst_w = std::max(1, dst_sz.x);
+    const int dst_h = std::max(1, dst_sz.y);
+    for (int layer = 0; layer < layers; layer++) {
+      wgpu::TextureView src_view = create_attachment_view(mip - 1, layer);
+      wgpu::TextureView dst_view = create_attachment_view(mip, layer);
+      if (src_view && dst_view) {
+        ctx->blit_texture(
+            src_view, dst_view, wgpu_format_, 0, 0, dst_w, dst_h, dst_w, dst_h, false);
+      }
+    }
+  }
 }
 
 void WGPUTexture::copy_to(Texture *tex_, IndexRange mip_levels)

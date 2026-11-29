@@ -24,7 +24,10 @@ struct Resources {
 
     /* Read all samples from the cryptomatte layer. */
     for (int p = 0; p < pass_len; p++) {
-      float4 pass_sample = imageLoadFast(cryptomatte_img, int3(texel, p + layer_id));
+      float4 pass_sample = float4(0.0f);
+#ifndef GPU_WEBGPU
+      pass_sample = imageLoadFast(cryptomatte_img, int3(texel, p + layer_id));
+#endif
       samples[p * 2] = pass_sample.xy;
       samples[p * 2 + 1] = pass_sample.zw;
     }

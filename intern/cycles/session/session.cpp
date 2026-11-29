@@ -77,7 +77,9 @@ Session::Session(const SessionParams &params_, const SceneParams &scene_params)
   };
 
   /* Create session thread. */
+#if !(defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__))
   session_thread_ = make_unique<thread>([this] { thread_run(); });
+#endif
 }
 
 Session::~Session()
@@ -85,6 +87,12 @@ Session::~Session()
   /* Cancel any ongoing render operation. */
   cancel();
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (path_trace_) {
+    path_trace_->flush_display();
+    path_trace_->set_display_driver(nullptr);
+  }
+#else
   /* Signal session thread to end. */
   {
     const thread_scoped_lock session_thread_lock(session_thread_mutex_);
@@ -95,6 +103,7 @@ Session::~Session()
   /* Destroy session thread. */
   session_thread_->join();
   session_thread_.reset();
+#endif
 
   /* Destroy path tracer, before the device. This is needed because destruction might need to
    * access device for device memory free.
@@ -113,6 +122,23 @@ Session::~Session()
 
 void Session::start()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (session_thread_state_ == SESSION_THREAD_RENDER) {
+    return;
+  }
+  session_thread_state_ = SESSION_THREAD_RENDER;
+  if (params.background) {
+    thread_render();
+    session_thread_state_ = SESSION_THREAD_WAIT;
+  }
+  else {
+    progress.reset_sample();
+    if (path_trace_) {
+      path_trace_->zero_display();
+    }
+  }
+  return;
+#else
   {
     /* Signal session thread to start rendering. */
     const thread_scoped_lock session_thread_lock(session_thread_mutex_);
@@ -124,7 +150,42 @@ void Session::start()
   }
 
   session_thread_cond_.notify_all();
+#endif
 }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+bool Session::step_emscripten()
+{
+  if (session_thread_state_ != SESSION_THREAD_RENDER || pause_ || progress.get_cancel()) {
+    return false;
+  }
+
+  RenderWork render_work = run_update_for_next_iteration();
+  if (!render_work) {
+    progress.set_status("Finished");
+    return false;
+  }
+
+  if (device->have_error()) {
+    progress.set_error(device->error_message());
+    return false;
+  }
+
+  {
+    const thread_scoped_lock buffers_lock(buffers_mutex_);
+    update_status_time();
+    path_trace_->render(render_work);
+    update_status_time();
+    if (device->have_error()) {
+      progress.set_error(device->error_message());
+      return false;
+    }
+  }
+
+  progress.set_update();
+  return true;
+}
+#endif
 
 void Session::cancel(bool quick)
 {
@@ -693,6 +754,10 @@ double Session::get_estimated_remaining_time() const
 
 void Session::wait()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  session_thread_state_ = SESSION_THREAD_WAIT;
+  return;
+#else
   /* Wait until session thread either is waiting or ending. */
   while (true) {
     thread_scoped_lock session_thread_lock(session_thread_mutex_);
@@ -701,6 +766,7 @@ void Session::wait()
     }
     session_thread_cond_.wait(session_thread_lock);
   }
+#endif
 }
 
 bool Session::update_scene(const bool reset_samples)

@@ -202,7 +202,10 @@ void combine_frag([[resource_table]] Combine &srt,
 
   if (srt.use_radiance_feedback) {
     /* Output unmodified radiance for indirect lighting. */
-    float3 out_radiance = imageLoad(srt.radiance_feedback_img, texel).rgb;
+    float3 out_radiance = float3(0.0f);
+#ifndef GPU_WEBGPU
+    out_radiance = imageLoad(srt.radiance_feedback_img, texel).rgb;
+#endif
     out_radiance += out_direct + out_indirect;
     /* Prevent NaNs from propagating. */
     out_radiance = any(isnan(out_radiance)) ? float3(0.0f) : out_radiance;

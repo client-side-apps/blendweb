@@ -96,7 +96,8 @@ void tilemap_init_main([[resource_table]] TilemapInit &srt,
                       clamp(tilemap.is_dirty ? int2(SHADOW_TILEMAP_RES) : tilemap.grid_shift,
                             int2(-SHADOW_TILEMAP_RES),
                             int2(SHADOW_TILEMAP_RES));
-  int2 tile_wrapped = int2((int2(SHADOW_TILEMAP_RES) + tile_shifted) % SHADOW_TILEMAP_RES);
+  int2 tile_sum = int2(SHADOW_TILEMAP_RES) + tile_shifted;
+  int2 tile_wrapped = tile_sum - (tile_sum / int2(SHADOW_TILEMAP_RES)) * int2(SHADOW_TILEMAP_RES);
 
   /* If this tile was shifted in and contains old information, update it.
    * Note that cube-map always shift all tiles on update. */
@@ -109,11 +110,12 @@ void tilemap_init_main([[resource_table]] TilemapInit &srt,
 
   int lod_max = (tilemap.projection_type == SHADOW_PROJECTION_CUBEFACE) ? SHADOW_TILEMAP_LOD : 0;
   uint lod_size = uint(SHADOW_TILEMAP_RES);
-  for (int lod = 0; lod <= lod_max; lod++, lod_size >>= 1u) {
-    bool thread_active = all(lessThan(tile_co, int2(int(lod_size))));
+  for (int lod = 0; lod <= SHADOW_TILEMAP_LOD; lod++, lod_size >>= 1u) {
+    bool thread_active = (lod <= lod_max) && all(lessThan(tile_co, int2(int(lod_size))));
     ShadowTileDataPacked tile = 0;
-    int tile_load = shadow_tile_offset(uint2(tile_wrapped), tilemap.tiles_index, lod);
+    int tile_load = 0;
     if (thread_active) {
+      tile_load = shadow_tile_offset(uint2(tile_wrapped), tilemap.tiles_index, lod);
       tile = srt.init_tile_data(srt.tiles_buf[tile_load], do_update);
     }
 

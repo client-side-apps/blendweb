@@ -32,6 +32,8 @@ struct WGPUVertexBufferKey {
 
 struct WGPUPipelineKey {
   uint64_t state_data = 0;
+  uint8_t stencil_compare_mask = 0xFF;
+  uint8_t stencil_write_mask = 0xFF;
   wgpu::PrimitiveTopology topology = wgpu::PrimitiveTopology::TriangleList;
   wgpu::IndexFormat strip_index_format = wgpu::IndexFormat::Undefined;
   uint32_t color_count = 0;
@@ -113,6 +115,7 @@ class WGPUShader : public Shader {
   bool vert_ok_ = true;
   bool frag_ok_ = true;
   bool comp_ok_ = true;
+  uint32_t frag_output_mask_ = 0;
 
   wgpu::ShaderModule vert_module_;
   wgpu::ShaderModule frag_module_;
