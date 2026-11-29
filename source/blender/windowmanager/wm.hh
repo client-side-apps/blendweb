@@ -95,6 +95,9 @@ void wm_jobs_timer(wmWindowManager *wm, wmTimer *wt);
  * Handle jobs that are ready and finished.
  */
 void wm_jobs_handle_finished(const bContext *C);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+void wm_jobs_emscripten_step(const bContext *C);
+#endif
 /**
  * Kill job entirely, also removes timer itself.
  */

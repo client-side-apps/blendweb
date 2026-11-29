@@ -64,6 +64,14 @@ class WGPUTexture : public Texture {
     return sample_view_ ? sample_view_ : default_view_;
   }
   wgpu::TextureView create_attachment_view(int mip, int layer) const;
+  int view_mip_start() const
+  {
+    return view_mip_start_;
+  }
+  int view_layer_start() const
+  {
+    return view_layer_start_;
+  }
 
  protected:
   bool init_internal() override;

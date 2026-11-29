@@ -33,6 +33,10 @@
 
 #include "SEQ_prefetch.hh"
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#  include "RE_pipeline.h"
+#endif
+
 #include "WM_api.hh"
 #include "WM_types.hh"
 #include "wm.hh"
@@ -136,6 +140,11 @@ struct wmJob {
   eWM_JobFlag flag;
   bool suspended, running, ready;
   eWM_JobType job_type;
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  bool emscripten_deferred;
+  bool emscripten_stepping;
+  uint8_t emscripten_defer_frames;
+#endif
 
   /** Data shared with the worker code, so can be accessed and edited from several threads. */
   wmJobWorkerStatus worker_status;
@@ -524,12 +533,30 @@ void WM_jobs_start(wmWindowManager *wm, wmJob *wm_job)
 
         // printf("job started: %s\n", wm_job->name);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+        if (wm_job->job_type == WM_JOB_TYPE_RENDER) {
+          /* Defer and step render jobs across requestAnimationFrame ticks so the browser
+           * paints the Render Result view immediately and never freezes the main thread. */
+          wm_job->emscripten_deferred = true;
+          wm_job->emscripten_stepping = false;
+          wm_job->emscripten_defer_frames = 1;
+        }
+        else {
+          TaskPool *task_pool = wm->runtime->job_task_pools.lookup_or_add_cb(
+              wm_job->job_type,
+              []() { return BLI_task_pool_create_background_serial(nullptr, TASK_PRIORITY_HIGH); });
+          wm->runtime->job_task_pools_last_used_times.add_overwrite(wm_job->job_type,
+                                                                    BLI_time_now_seconds_i());
+          BLI_task_pool_push(task_pool, task_pool_run, wm_job, false, nullptr);
+        }
+#else
         TaskPool *task_pool = wm->runtime->job_task_pools.lookup_or_add_cb(wm_job->job_type, []() {
           return BLI_task_pool_create_background_serial(nullptr, TASK_PRIORITY_HIGH);
         });
         wm->runtime->job_task_pools_last_used_times.add_overwrite(wm_job->job_type,
                                                                   BLI_time_now_seconds_i());
         BLI_task_pool_push(task_pool, task_pool_run, wm_job, false, nullptr);
+#endif
       }
 
       /* Restarted job has timer already. */
@@ -593,12 +620,27 @@ static void wm_jobs_kill_job(wmWindowManager *wm, wmJob *wm_job)
     /* Signal job to end. */
     wm_job->worker_status.stop = true;
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    if (wm_job->emscripten_stepping) {
+      RE_RenderFrame_emscripten_cancel();
+    }
+    wm_job->emscripten_deferred = false;
+    wm_job->emscripten_stepping = false;
+    WM_job_main_thread_lock_release(wm_job);
+    if (TaskPool **task_pool_ptr = wm->runtime->job_task_pools.lookup_ptr(wm_job->job_type)) {
+      wm->runtime->job_task_pools_last_used_times.add_overwrite(wm_job->job_type,
+                                                                BLI_time_now_seconds_i());
+      BLI_task_pool_work_and_wait(*task_pool_ptr);
+    }
+    WM_job_main_thread_lock_acquire(wm_job);
+#else
     WM_job_main_thread_lock_release(wm_job);
     TaskPool *task_pool = wm->runtime->job_task_pools.lookup(wm_job->job_type);
     wm->runtime->job_task_pools_last_used_times.add_overwrite(wm_job->job_type,
                                                               BLI_time_now_seconds_i());
     BLI_task_pool_work_and_wait(task_pool);
     WM_job_main_thread_lock_acquire(wm_job);
+#endif
     wm_job_end(wm, wm_job);
   }
 
@@ -808,10 +850,18 @@ void wm_jobs_handle_finished(const bContext *C)
     job.running = false;
 
     WM_job_main_thread_lock_release(&job);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    if (TaskPool **task_pool_ptr = wm->runtime->job_task_pools.lookup_ptr(job.job_type)) {
+      wm->runtime->job_task_pools_last_used_times.add_overwrite(job.job_type,
+                                                                BLI_time_now_seconds_i());
+      BLI_task_pool_work_and_wait(*task_pool_ptr);
+    }
+#else
     TaskPool *task_pool = wm->runtime->job_task_pools.lookup(job.job_type);
     wm->runtime->job_task_pools_last_used_times.add_overwrite(job.job_type,
                                                               BLI_time_now_seconds_i());
     BLI_task_pool_work_and_wait(task_pool);
+#endif
     WM_job_main_thread_lock_acquire(&job);
 
     if (job.endnote) {
@@ -839,6 +889,59 @@ void wm_jobs_handle_finished(const bContext *C)
 
   wm_jobs_free_unused_task_pools(*wm);
 }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+void wm_jobs_emscripten_step(const bContext *C)
+{
+  wmWindowManager *wm = CTX_wm_manager(C);
+  if (!wm) {
+    return;
+  }
+
+  bool any_finished = false;
+  for (wmJob &job : wm->runtime->jobs) {
+    if (!job.running || job.ready) {
+      continue;
+    }
+
+    if (job.emscripten_deferred) {
+      if (job.emscripten_defer_frames > 0) {
+        job.emscripten_defer_frames--;
+        continue;
+      }
+      job.emscripten_deferred = false;
+      job.emscripten_stepping = true;
+      job.startjob(job.run_customdata, &job.worker_status);
+      if (!RE_emscripten_has_stepper()) {
+        job.emscripten_stepping = false;
+        job.ready = true;
+        any_finished = true;
+      }
+      else {
+        wm_job_update(wm, job);
+        wm_jobs_update_progress_bars(wm);
+      }
+      break;
+    }
+
+    if (job.emscripten_stepping) {
+      const bool keep_going = RE_RenderFrame_emscripten_step();
+      wm_job_update(wm, job);
+      wm_jobs_update_progress_bars(wm);
+      if (!keep_going) {
+        job.emscripten_stepping = false;
+        job.ready = true;
+        any_finished = true;
+      }
+      break;
+    }
+  }
+
+  if (any_finished) {
+    wm_jobs_handle_finished(C);
+  }
+}
+#endif
 
 bool WM_jobs_has_running(const wmWindowManager *window_manager,
                          const void *owner,

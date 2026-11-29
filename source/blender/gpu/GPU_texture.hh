@@ -1064,6 +1064,19 @@ size_t GPU_texture_read_size_get(const gpu::Texture *texture,
                                  eGPUDataFormat data_format,
                                  int mip_level);
 
+#ifdef __EMSCRIPTEN__
+/**
+ * Non-blocking GPU->CPU float readback for single-threaded WebGPU on the browser main thread.
+ * Converts the texture's mip/layer view into a tightly-packed float buffer (MEM-allocated,
+ * ownership transferred to caller on finish, matching GPU_texture_read).
+ */
+struct GPUAsyncReadback;
+GPUAsyncReadback *GPU_texture_read_async_begin(gpu::Texture *texture, bool convert_float3);
+bool GPU_texture_read_async_is_ready(const GPUAsyncReadback *rb);
+float *GPU_texture_read_async_finish(GPUAsyncReadback *rb);
+void GPU_texture_read_async_cancel(GPUAsyncReadback *rb);
+#endif
+
 /** \} */
 
 /* -------------------------------------------------------------------- */

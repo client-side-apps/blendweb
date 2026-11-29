@@ -20,6 +20,7 @@ struct Object;
 struct RegionView3D;
 struct RenderData;
 struct RenderEngine;
+struct RenderResult;
 struct Scene;
 struct SpaceImage;
 struct UserDef;
@@ -71,6 +72,10 @@ class BlenderSession {
             const int bake_height);
 
   void full_buffer_written(string_view filename);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  bool render_emscripten_step();
+  void render_emscripten_finish(bool canceled);
+#endif
   /* interactive updates */
   void synchronize(blender::Depsgraph &b_depsgraph);
 
@@ -159,6 +164,10 @@ class BlenderSession {
   BlenderDisplayDriver *display_driver_ = nullptr;
 
   vector<string> full_buffer_files_;
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  blender::RenderResult *emscripten_b_rr_ = nullptr;
+#endif
 
   int bake_id = 0;
 };

@@ -201,8 +201,14 @@ DRWContext::DRWContext(Mode mode_,
 
 DRWContext::~DRWContext()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (g_context == this) {
+    g_context = nullptr;
+  }
+#else
   BLI_assert(g_context == this);
   g_context = nullptr;
+#endif
 }
 
 gpu::FrameBuffer *DRWContext::default_framebuffer()

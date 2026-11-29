@@ -7,6 +7,9 @@
 #include "DEG_depsgraph_query.hh"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+#  include "RE_pipeline.h"
+#endif
 #include "RNA_prototypes.hh"
 
 #include "device/device.h"
@@ -443,6 +446,25 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
       scene->enable_update_stats();
     }
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    if (blender::RE_emscripten_async_render_active() && (b_engine.flag & blender::RE_ENGINE_PREVIEW) == 0 &&
+        num_views == 1)
+    {
+      emscripten_b_rr_ = b_rr;
+      session->start_emscripten_f12();
+      blender::REEmscriptenRenderStepper stepper = {};
+      stepper.step = [](void *ud) -> bool {
+        return static_cast<BlenderSession *>(ud)->render_emscripten_step();
+      };
+      stepper.finish = [](void *ud, bool canceled) {
+        static_cast<BlenderSession *>(ud)->render_emscripten_finish(canceled);
+      };
+      stepper.userdata = this;
+      blender::RE_emscripten_register_stepper(stepper);
+      return;
+    }
+#endif
+
     session->start();
     session->wait();
 
@@ -474,6 +496,34 @@ void BlenderSession::render(blender::Depsgraph &b_depsgraph_)
   LOG_INFO << "Total render time: " << total_time;
   LOG_INFO << "Render time (without synchronization): " << render_time;
 }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+bool BlenderSession::render_emscripten_step()
+{
+  test_cancel();
+  const bool keep_going = session->step_emscripten_f12();
+  update_status_progress();
+  return keep_going;
+}
+
+void BlenderSession::render_emscripten_finish(bool canceled)
+{
+  if (canceled) {
+    session->progress.set_cancel("Cancelled");
+  }
+  stamp_view_layer_metadata(scene, b_rlay_name);
+  if (emscripten_b_rr_) {
+    RE_engine_end_result(&b_engine, emscripten_b_rr_, true, false, false);
+    emscripten_b_rr_ = nullptr;
+  }
+  RE_engine_tile_highlight_clear_all(&b_engine);
+  double total_time;
+  double render_time;
+  session->progress.get_time(total_time, render_time);
+  LOG_INFO << "Total render time: " << total_time;
+  LOG_INFO << "Render time (without synchronization): " << render_time;
+}
+#endif
 
 void BlenderSession::render_frame_finish()
 {

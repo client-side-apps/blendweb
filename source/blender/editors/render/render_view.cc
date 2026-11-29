@@ -142,6 +142,14 @@ ScrArea *render_view_open(bContext *C, int mx, int my, ReportList *reports)
     return nullptr;
   }
 
+#ifdef __EMSCRIPTEN__
+  /* Single-canvas browser environment cannot open a second OS window; fall through to in-place
+   * area display so the Render Result opens inside the main canvas (Escape returns cleanly). */
+  if (U.render_display_type == USER_RENDER_DISPLAY_WINDOW) {
+    /* Fall through to in-place area display below. */
+  }
+  else
+#endif
   if (U.render_display_type == USER_RENDER_DISPLAY_WINDOW) {
     int sizex, sizey;
     BKE_render_resolution(&scene->r, false, &sizex, &sizey);

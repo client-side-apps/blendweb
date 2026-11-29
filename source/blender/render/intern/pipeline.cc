@@ -1069,6 +1069,12 @@ static void do_render_engine(Render *re)
   re->display->current_scene_update(re->scene);
   RE_engine_render(re, false);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (RE_emscripten_has_stepper()) {
+    return;
+  }
+#endif
+
   /* when border render, check if we have to insert it in black */
   render_result_uncrop(re);
 }
@@ -1315,6 +1321,11 @@ static void do_render_compositor(Render *re)
      * but what if a scene has a different number of views
      * than the main scene? */
     do_render_engine(re);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    if (RE_emscripten_has_stepper()) {
+      return;
+    }
+#endif
   }
   else {
     re->i.cfra = re->r.cfra;
@@ -1597,6 +1608,12 @@ static void do_render_full_pipeline(Render *re)
   else {
     do_render_compositor(re);
   }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (RE_emscripten_has_stepper()) {
+    return;
+  }
+#endif
 
   re->i.lastframetime = BLI_time_now_seconds() - re->i.starttime;
 
@@ -2094,6 +2111,230 @@ void RE_RenderFrame(Render *re,
   /* UGLY WARNING */
   G.is_rendering = false;
 }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+namespace {
+struct EmscriptenRenderState {
+  bool async_active = false;
+  bool has_stepper = false;
+  REEmscriptenRenderStepper stepper = {};
+  Render *re = nullptr;
+  Main *bmain = nullptr;
+  Scene *scene = nullptr;
+  bool write_still = false;
+};
+
+EmscriptenRenderState g_emscripten_render;
+
+void emscripten_render_finalize(bool canceled)
+{
+  Render *re = g_emscripten_render.re;
+  Main *bmain = g_emscripten_render.bmain;
+  Scene *scene = g_emscripten_render.scene;
+  const bool write_still = g_emscripten_render.write_still;
+
+  REEmscriptenRenderStepper stepper = g_emscripten_render.stepper;
+  g_emscripten_render.has_stepper = false;
+  g_emscripten_render.async_active = false;
+  g_emscripten_render.stepper = {};
+  g_emscripten_render.re = nullptr;
+  g_emscripten_render.bmain = nullptr;
+  g_emscripten_render.scene = nullptr;
+  g_emscripten_render.write_still = false;
+
+  if (stepper.finish) {
+    stepper.finish(stepper.userdata, canceled);
+  }
+
+  if (!re) {
+    G.is_rendering = false;
+    return;
+  }
+
+  RE_engine_render_emscripten_finish(re, canceled);
+
+  render_result_uncrop(re);
+
+  if (re->r.scemode & R_SINGLE_LAYER) {
+    BLI_rw_mutex_lock(&re->resultmutex, THREAD_LOCK_WRITE);
+    render_result_single_layer_end(re);
+    BLI_rw_mutex_unlock(&re->resultmutex);
+  }
+
+  if (!canceled && !re->display->test_break() && re->pipeline_scene_eval != nullptr &&
+      bke::compositor::is_enabled(*re->pipeline_scene_eval,
+                                  bke::compositor::ExecutionMode::Render))
+  {
+    compositor::SideEffectOutputTypes needed_side_effects_outputs =
+        compositor::SideEffectOutputTypes::FileOutputNode;
+    re->i.infostr = IFACE_("Compositing");
+    re->display->stats_draw(&re->i);
+    re->i.infostr = nullptr;
+    compositor::RenderContext compositor_render_context;
+    compositor_render_context.is_animation_render = false;
+    if (re->result != nullptr) {
+      for (RenderView &rv : re->result->views) {
+        RE_compositor_execute(render::CompositorInputData(*re,
+                                                          *re->main,
+                                                          *re->pipeline_scene_eval,
+                                                          re->r,
+                                                          rv.name,
+                                                          &compositor_render_context,
+                                                          needed_side_effects_outputs,
+                                                          false));
+      }
+      compositor_render_context.save_file_outputs(re->pipeline_scene_eval);
+    }
+  }
+
+  if (re->result != nullptr) {
+    re->result->renlay = render_get_single_layer(re, re->result);
+    re->display->display_update(re->result);
+  }
+
+  re->i.lastframetime = BLI_time_now_seconds() - re->i.starttime;
+  re->display->stats_draw(&re->i);
+
+  if (re->result != nullptr) {
+    if (re->pipeline_depsgraph != nullptr) {
+      Object *ob_camera_eval = DEG_get_evaluated(re->pipeline_depsgraph, RE_GetCamera(re));
+      BKE_render_result_stamp_info(re->scene, ob_camera_eval, re->result, false);
+    }
+    renderresult_set_passes_metadata(re);
+    if ((re->scene->r.stamp & R_STAMP_ALL) && (re->scene->r.stamp & R_STAMP_DRAW)) {
+      renderresult_stampinfo(re);
+      re->display->display_update(re->result);
+    }
+  }
+
+  if (write_still && !canceled && !G.is_break && !(re->flag & R_SKIP_WRITE) &&
+      !BKE_imtype_is_movie(scene->r.im_format.imtype))
+  {
+    char filepath_override[FILE_MAX];
+    const char *relbase = BKE_main_blendfile_path(bmain);
+    path_templates::VariableMap template_variables;
+    BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
+      BKE_add_template_variables_general(template_variables, &scene->id, project);
+    });
+    BKE_add_template_variables_for_render_path(template_variables, *scene);
+    const Vector<path_templates::Error> errors = BKE_image_path_from_imformat(
+        filepath_override,
+        scene->r.pic,
+        relbase,
+        &template_variables,
+        scene->r.cfra,
+        &scene->r.im_format,
+        (scene->r.scemode & R_EXTENSION) != 0,
+        false,
+        nullptr);
+    if (errors.is_empty()) {
+      do_write_image_or_movie(re, bmain, scene, 0, filepath_override, write_still);
+    }
+  }
+
+  render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_POST);
+  render_callback_exec_id(re,
+                          re->main,
+                          &scene->id,
+                          (canceled || G.is_break) ? BKE_CB_EVT_RENDER_CANCEL :
+                                                     BKE_CB_EVT_RENDER_COMPLETE);
+  render_pipeline_free(re);
+  G.is_rendering = false;
+}
+}  // namespace
+
+bool RE_emscripten_async_render_active()
+{
+  return g_emscripten_render.async_active;
+}
+
+void RE_emscripten_register_stepper(const REEmscriptenRenderStepper &stepper)
+{
+  g_emscripten_render.stepper = stepper;
+  g_emscripten_render.has_stepper = (stepper.step != nullptr);
+}
+
+bool RE_emscripten_has_stepper()
+{
+  return g_emscripten_render.has_stepper;
+}
+
+bool RE_RenderFrame_emscripten_begin(Render *re,
+                                     Main *bmain,
+                                     Scene *scene,
+                                     ViewLayer *single_layer,
+                                     Object *camera_override,
+                                     const int frame,
+                                     const float subframe,
+                                     const bool write_still)
+{
+  CLOG_INFO(&LOG, "Rendering frame %d (Emscripten async)", frame);
+
+  render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_INIT);
+  G.is_rendering = true;
+  scene->r.cfra = frame;
+  scene->r.subframe = subframe;
+
+  g_emscripten_render.async_active = true;
+  g_emscripten_render.has_stepper = false;
+  g_emscripten_render.stepper = {};
+  g_emscripten_render.re = re;
+  g_emscripten_render.bmain = bmain;
+  g_emscripten_render.scene = scene;
+  g_emscripten_render.write_still = write_still;
+
+  if (render_init_from_main(
+          re, &scene->r, bmain, scene, single_layer, camera_override, false, false))
+  {
+    MEM_reset_peak_memory();
+    render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_PRE);
+    RE_FreeGPUTextureCaches();
+    render_init_depsgraph(re);
+    do_render_full_pipeline(re);
+
+    if (g_emscripten_render.has_stepper) {
+      /* Engine registered a frame-stepped async render; pause here and continue via
+       * RE_RenderFrame_emscripten_step() on subsequent animation frames. */
+      return true;
+    }
+  }
+
+  /* Synchronous fallback completed immediately. */
+  g_emscripten_render.async_active = false;
+  g_emscripten_render.re = nullptr;
+  g_emscripten_render.bmain = nullptr;
+  g_emscripten_render.scene = nullptr;
+  render_callback_exec_id(re,
+                          re->main,
+                          &scene->id,
+                          G.is_break ? BKE_CB_EVT_RENDER_CANCEL : BKE_CB_EVT_RENDER_COMPLETE);
+  render_pipeline_free(re);
+  G.is_rendering = false;
+  return false;
+}
+
+bool RE_RenderFrame_emscripten_step()
+{
+  if (!g_emscripten_render.has_stepper || !g_emscripten_render.stepper.step) {
+    return false;
+  }
+  const bool keep_going = g_emscripten_render.stepper.step(g_emscripten_render.stepper.userdata);
+  if (keep_going) {
+    return true;
+  }
+  emscripten_render_finalize(G.is_break);
+  return false;
+}
+
+void RE_RenderFrame_emscripten_cancel()
+{
+  if (!g_emscripten_render.has_stepper) {
+    return;
+  }
+  G.is_break = true;
+  emscripten_render_finalize(true);
+}
+#endif
 
 #ifdef WITH_FREESTYLE
 

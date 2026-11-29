@@ -555,6 +555,22 @@ void GPU_texture_read(Texture *texture, eGPUDataFormat data_format, int mip_leve
   texture->read(mip_level, data_format, dst);
 }
 
+#if defined(__EMSCRIPTEN__) && !defined(WITH_WEBGPU_BACKEND)
+GPUAsyncReadback *GPU_texture_read_async_begin(Texture * /*texture*/, bool /*convert_float3*/)
+{
+  return nullptr;
+}
+bool GPU_texture_read_async_is_ready(const GPUAsyncReadback * /*rb*/)
+{
+  return true;
+}
+float *GPU_texture_read_async_finish(GPUAsyncReadback * /*rb*/)
+{
+  return nullptr;
+}
+void GPU_texture_read_async_cancel(GPUAsyncReadback * /*rb*/) {}
+#endif
+
 size_t Texture::read_size_get(int mip, eGPUDataFormat format) const
 {
   BLI_assert(!(format_flag_ & GPU_FORMAT_COMPRESSED));

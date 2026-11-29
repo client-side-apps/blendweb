@@ -575,6 +575,20 @@ static void render_startjob(void *rjv, wmJobWorkerStatus *worker_status)
                   rj->scene->r.frame_step);
   }
   else {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    if (RE_RenderFrame_emscripten_begin(rj->re,
+                                        rj->main,
+                                        rj->scene,
+                                        rj->single_layer,
+                                        rj->camera_override,
+                                        rj->scene->r.cfra,
+                                        rj->scene->r.subframe,
+                                        rj->write_still))
+    {
+      /* Keep reports attached until render_endjob() after frame-stepped rendering completes. */
+      return;
+    }
+#else
     RE_RenderFrame(rj->re,
                    rj->main,
                    rj->scene,
@@ -583,6 +597,7 @@ static void render_startjob(void *rjv, wmJobWorkerStatus *worker_status)
                    rj->scene->r.cfra,
                    rj->scene->r.subframe,
                    rj->write_still);
+#endif
   }
 
   RE_SetReports(rj->re, nullptr);
@@ -631,6 +646,18 @@ static void render_image_restore_scene_and_layer(RenderJob *rj)
 static void render_endjob(void *rjv)
 {
   RenderJob *rj = static_cast<RenderJob *>(rjv);
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (RE_emscripten_has_stepper()) {
+    RE_RenderFrame_emscripten_cancel();
+  }
+  if (rj->re) {
+    RE_SetReports(rj->re, nullptr);
+  }
+  if (rj->image) {
+    BKE_image_free_buffers(rj->image);
+  }
+#endif
 
   /* Clear display GPU context and callbacks since this may be used again
    * by e.g. the sequencer (#24508). */

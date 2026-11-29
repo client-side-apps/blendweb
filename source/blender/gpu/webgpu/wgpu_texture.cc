@@ -9,8 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <memory>
 #include <vector>
+
+#include "MEM_guardedalloc.h"
 
 namespace blender::gpu {
 
@@ -569,11 +573,11 @@ void WGPUTexture::clear(const double4 data)
 
 void WGPUTexture::swizzle_set(const char /*swizzle_mask*/[4]) {}
 
-void WGPUTexture::read(int /*mip*/, eGPUDataFormat /*format*/, void *dst)
+void WGPUTexture::read(int mip, eGPUDataFormat format, void *dst)
 {
   /* Synchronous GPU->CPU readback is not available in WebGPU main thread; zero output safely. */
   if (dst) {
-    memset(dst, 0, read_size_get(0, GPU_DATA_UBYTE));
+    memset(dst, 0, read_size_get(mip, format));
   }
 }
 
@@ -811,3 +815,328 @@ void WGPUTexture::update_sub(int offset[3],
 }
 
 }  // namespace blender::gpu
+
+#ifdef __EMSCRIPTEN__
+namespace blender {
+
+namespace {
+
+static float wgpu_half_to_float(uint16_t h)
+{
+  const uint32_t sign = uint32_t(h & 0x8000u) << 16;
+  const uint32_t exp = (h >> 10) & 0x1Fu;
+  const uint32_t mant = h & 0x03FFu;
+  uint32_t bits;
+  if (exp == 0) {
+    if (mant == 0) {
+      bits = sign;
+    }
+    else {
+      const float val = float(mant) * (1.0f / 16777216.0f);
+      return (h & 0x8000u) ? -val : val;
+    }
+  }
+  else if (exp == 31) {
+    bits = sign | 0x7F800000u | (mant << 13);
+  }
+  else {
+    bits = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+  float f;
+  memcpy(&f, &bits, sizeof(f));
+  return f;
+}
+
+struct GPUAsyncReadbackState {
+  wgpu::Buffer staging_buf;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t bytes_per_row = 0;
+  uint64_t total_bytes = 0;
+  wgpu::TextureFormat src_format = wgpu::TextureFormat::RGBA16Float;
+  uint32_t out_channels = 4;
+  bool ready = false;
+  bool failed = false;
+  bool cancelled = false;
+};
+
+}  // namespace
+
+struct GPUAsyncReadback {
+  std::shared_ptr<GPUAsyncReadbackState> state;
+};
+
+GPUAsyncReadback *GPU_texture_read_async_begin(gpu::Texture *texture, bool convert_float3)
+{
+  using namespace blender::gpu;
+  if (!texture) {
+    return nullptr;
+  }
+  WGPUTexture *wtex = static_cast<WGPUTexture *>(texture);
+  WGPUContext *ctx = WGPUContext::get();
+  if (!ctx || !ctx->device() || !wtex->wgpu_texture()) {
+    return nullptr;
+  }
+
+  const wgpu::TextureFormat src_fmt = wtex->wgpu_format();
+  /* WebGPU forbids CopyTextureToBuffer on depth textures. */
+  if (wgpu_format_is_depth(src_fmt)) {
+    return nullptr;
+  }
+
+  const uint32_t w = uint32_t(std::max(1, wtex->width_get()));
+  const uint32_t h = uint32_t(std::max(1, wtex->height_get()));
+  const uint32_t bpp = wgpu_format_bytes_per_pixel(src_fmt);
+  if (bpp == 0) {
+    return nullptr;
+  }
+
+  const uint32_t bytes_per_row = (w * bpp + 255u) & ~255u;
+  const uint64_t total_bytes = uint64_t(bytes_per_row) * uint64_t(h);
+
+  wgpu::BufferDescriptor bd = {};
+  bd.label = "WGPUAsyncReadbackStaging";
+  bd.size = total_bytes;
+  bd.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+  wgpu::Buffer staging = ctx->device().CreateBuffer(&bd);
+  if (!staging) {
+    return nullptr;
+  }
+
+  ctx->end_active_render_pass();
+  wgpu::CommandEncoder encoder = ctx->command_encoder();
+
+  wgpu::TexelCopyTextureInfo src_info = {};
+  src_info.texture = wtex->wgpu_texture();
+  src_info.mipLevel = uint32_t(std::max(0, wtex->view_mip_start()));
+  src_info.origin = {0, 0, uint32_t(std::max(0, wtex->view_layer_start()))};
+  src_info.aspect = wgpu::TextureAspect::All;
+
+  wgpu::TexelCopyBufferInfo dst_info = {};
+  dst_info.buffer = staging;
+  dst_info.layout.offset = 0;
+  dst_info.layout.bytesPerRow = bytes_per_row;
+  dst_info.layout.rowsPerImage = h;
+
+  wgpu::Extent3D extent = {w, h, 1};
+  encoder.CopyTextureToBuffer(&src_info, &dst_info, &extent);
+  ctx->flush();
+
+  auto state = std::make_shared<GPUAsyncReadbackState>();
+  state->staging_buf = staging;
+  state->width = w;
+  state->height = h;
+  state->bytes_per_row = bytes_per_row;
+  state->total_bytes = total_bytes;
+  state->src_format = src_fmt;
+  if (convert_float3) {
+    state->out_channels = 3;
+  }
+  else {
+    const uint32_t fmt_ch = to_component_len(wtex->format_get());
+    state->out_channels = (fmt_ch >= 1 && fmt_ch <= 4) ? fmt_ch : 4;
+  }
+
+  state->staging_buf.MapAsync(
+      wgpu::MapMode::Read,
+      0,
+      size_t(total_bytes),
+      wgpu::CallbackMode::AllowSpontaneous,
+      [state](wgpu::MapAsyncStatus status, wgpu::StringView message) {
+        if (state->cancelled) {
+          if (status == wgpu::MapAsyncStatus::Success && state->staging_buf) {
+            state->staging_buf.Unmap();
+          }
+          if (state->staging_buf) {
+            state->staging_buf.Destroy();
+            state->staging_buf = nullptr;
+          }
+          return;
+        }
+        if (status != wgpu::MapAsyncStatus::Success) {
+          fprintf(stderr,
+                  "[WebGPU] Async readback MapAsync failed (%d): %.*s\n",
+                  int(status),
+                  int(message.length),
+                  message.data ? message.data : "");
+          state->failed = true;
+        }
+        state->ready = true;
+      });
+
+  GPUAsyncReadback *rb = new GPUAsyncReadback();
+  rb->state = std::move(state);
+  return rb;
+}
+
+bool GPU_texture_read_async_is_ready(const GPUAsyncReadback *rb)
+{
+  return !rb || !rb->state || rb->state->ready;
+}
+
+float *GPU_texture_read_async_finish(GPUAsyncReadback *rb)
+{
+  if (!rb) {
+    return nullptr;
+  }
+  auto state = std::move(rb->state);
+  delete rb;
+
+  if (!state || state->failed || !state->staging_buf) {
+    if (state && state->staging_buf) {
+      state->staging_buf.Destroy();
+      state->staging_buf = nullptr;
+    }
+    return nullptr;
+  }
+
+  const uint8_t *mapped = static_cast<const uint8_t *>(
+      state->staging_buf.GetConstMappedRange(0, size_t(state->total_bytes)));
+  if (!mapped) {
+    state->staging_buf.Unmap();
+    state->staging_buf.Destroy();
+    state->staging_buf = nullptr;
+    return nullptr;
+  }
+
+  const uint32_t w = state->width;
+  const uint32_t h = state->height;
+  const uint32_t out_ch = state->out_channels;
+  const size_t total_floats = size_t(w) * size_t(h) * size_t(out_ch);
+  float *out = static_cast<float *>(MEM_new_uninitialized(total_floats * sizeof(float), __func__));
+
+  for (uint32_t y = 0; y < h; y++) {
+    const uint8_t *src_row = mapped + size_t(y) * size_t(state->bytes_per_row);
+    float *dst_row = out + size_t(y) * size_t(w) * size_t(out_ch);
+
+    switch (state->src_format) {
+      case wgpu::TextureFormat::RGBA16Float: {
+        const uint16_t *s = reinterpret_cast<const uint16_t *>(src_row);
+        for (uint32_t x = 0; x < w; x++) {
+          const uint16_t *px = s + size_t(x) * 4;
+          float *d = dst_row + size_t(x) * out_ch;
+          for (uint32_t c = 0; c < out_ch; c++) {
+            d[c] = wgpu_half_to_float(px[c]);
+          }
+        }
+        break;
+      }
+      case wgpu::TextureFormat::RGBA32Float: {
+        const float *s = reinterpret_cast<const float *>(src_row);
+        if (out_ch == 4) {
+          memcpy(dst_row, s, size_t(w) * 4 * sizeof(float));
+        }
+        else {
+          for (uint32_t x = 0; x < w; x++) {
+            const float *px = s + size_t(x) * 4;
+            float *d = dst_row + size_t(x) * out_ch;
+            for (uint32_t c = 0; c < out_ch; c++) {
+              d[c] = px[c];
+            }
+          }
+        }
+        break;
+      }
+      case wgpu::TextureFormat::R32Float: {
+        const float *s = reinterpret_cast<const float *>(src_row);
+        if (out_ch == 1) {
+          memcpy(dst_row, s, size_t(w) * sizeof(float));
+        }
+        else {
+          for (uint32_t x = 0; x < w; x++) {
+            float *d = dst_row + size_t(x) * out_ch;
+            d[0] = s[x];
+            for (uint32_t c = 1; c < out_ch; c++) {
+              d[c] = (c == 3) ? 1.0f : 0.0f;
+            }
+          }
+        }
+        break;
+      }
+      case wgpu::TextureFormat::R16Float: {
+        const uint16_t *s = reinterpret_cast<const uint16_t *>(src_row);
+        for (uint32_t x = 0; x < w; x++) {
+          float *d = dst_row + size_t(x) * out_ch;
+          d[0] = wgpu_half_to_float(s[x]);
+          for (uint32_t c = 1; c < out_ch; c++) {
+            d[c] = (c == 3) ? 1.0f : 0.0f;
+          }
+        }
+        break;
+      }
+      case wgpu::TextureFormat::RG16Float: {
+        const uint16_t *s = reinterpret_cast<const uint16_t *>(src_row);
+        for (uint32_t x = 0; x < w; x++) {
+          float *d = dst_row + size_t(x) * out_ch;
+          d[0] = wgpu_half_to_float(s[x * 2 + 0]);
+          if (out_ch > 1) d[1] = wgpu_half_to_float(s[x * 2 + 1]);
+          if (out_ch > 2) d[2] = 0.0f;
+          if (out_ch > 3) d[3] = 1.0f;
+        }
+        break;
+      }
+      case wgpu::TextureFormat::RG32Float: {
+        const float *s = reinterpret_cast<const float *>(src_row);
+        for (uint32_t x = 0; x < w; x++) {
+          float *d = dst_row + size_t(x) * out_ch;
+          d[0] = s[x * 2 + 0];
+          if (out_ch > 1) d[1] = s[x * 2 + 1];
+          if (out_ch > 2) d[2] = 0.0f;
+          if (out_ch > 3) d[3] = 1.0f;
+        }
+        break;
+      }
+      case wgpu::TextureFormat::RGBA8Unorm:
+      case wgpu::TextureFormat::RGBA8UnormSrgb: {
+        for (uint32_t x = 0; x < w; x++) {
+          const uint8_t *px = src_row + size_t(x) * 4;
+          float *d = dst_row + size_t(x) * out_ch;
+          for (uint32_t c = 0; c < out_ch; c++) {
+            d[c] = float(px[c]) * (1.0f / 255.0f);
+          }
+        }
+        break;
+      }
+      case wgpu::TextureFormat::BGRA8Unorm: {
+        for (uint32_t x = 0; x < w; x++) {
+          const uint8_t *px = src_row + size_t(x) * 4;
+          float *d = dst_row + size_t(x) * out_ch;
+          if (out_ch > 0) d[0] = float(px[2]) * (1.0f / 255.0f);
+          if (out_ch > 1) d[1] = float(px[1]) * (1.0f / 255.0f);
+          if (out_ch > 2) d[2] = float(px[0]) * (1.0f / 255.0f);
+          if (out_ch > 3) d[3] = float(px[3]) * (1.0f / 255.0f);
+        }
+        break;
+      }
+      default:
+        memset(dst_row, 0, size_t(w) * size_t(out_ch) * sizeof(float));
+        break;
+    }
+  }
+
+  state->staging_buf.Unmap();
+  state->staging_buf.Destroy();
+  state->staging_buf = nullptr;
+  return out;
+}
+
+void GPU_texture_read_async_cancel(GPUAsyncReadback *rb)
+{
+  if (!rb) {
+    return;
+  }
+  if (rb->state) {
+    rb->state->cancelled = true;
+    if (rb->state->ready && rb->state->staging_buf) {
+      if (!rb->state->failed) {
+        rb->state->staging_buf.Unmap();
+      }
+      rb->state->staging_buf.Destroy();
+      rb->state->staging_buf = nullptr;
+    }
+  }
+  delete rb;
+}
+
+}  // namespace blender
+#endif

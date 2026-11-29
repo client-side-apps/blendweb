@@ -463,6 +463,20 @@ struct DRWContext {
   bool is_transforming() const;
   /** True if viewport compositor is enabled when drawing with this context. */
   bool is_viewport_compositor_used() const;
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  /** Temporarily unbind/rebind thread-local active context across animation frames. */
+  void suspend()
+  {
+    if (g_context == this) {
+      g_context = nullptr;
+    }
+  }
+  void resume()
+  {
+    g_context = this;
+  }
+#endif
 };
 
 /** \} */

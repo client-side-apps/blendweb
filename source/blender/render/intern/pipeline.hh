@@ -18,4 +18,8 @@ struct RenderResult;
 RenderLayer *render_get_single_layer(Render *re, RenderResult *rr);
 void render_copy_renderdata(RenderData *to, const RenderData *from);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+void RE_engine_render_emscripten_finish(Render *re, bool canceled);
+#endif
+
 }  // namespace blender

@@ -134,6 +134,9 @@ class Session {
   /* Execute one single-threaded interactive viewport render iteration without blocking.
    * Returns true if work was executed and more rendering remains. */
   bool step_emscripten();
+  /* Non-blocking F12 final render start and per-frame single-sample step. */
+  void start_emscripten_f12();
+  bool step_emscripten_f12();
 #endif
 
   /* When quick cancel is requested path tracing is cancels as soon as possible, without waiting

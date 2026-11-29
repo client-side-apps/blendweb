@@ -506,4 +506,33 @@ struct ImBuf *RE_RenderViewEnsureImBuf(const RenderResult *render_result, Render
 /* Returns true if the pass is a color (as opposite of data) and needs to be color managed. */
 bool RE_RenderPassIsColor(const RenderPass *render_pass);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+/**
+ * Non-blocking stepped F12 render bridge for single-threaded WebAssembly/WebGPU.
+ * Engines (EEVEE, Workbench, Cycles) register a stepper during engine->type->render()
+ * so sampling and async WebGPU readback advance across requestAnimationFrame ticks
+ * without freezing the browser main thread.
+ */
+struct REEmscriptenRenderStepper {
+  bool (*step)(void *userdata);
+  void (*finish)(void *userdata, bool canceled);
+  void *userdata;
+};
+
+bool RE_emscripten_async_render_active();
+void RE_emscripten_register_stepper(const REEmscriptenRenderStepper &stepper);
+bool RE_emscripten_has_stepper();
+
+bool RE_RenderFrame_emscripten_begin(struct Render *re,
+                                     struct Main *bmain,
+                                     struct Scene *scene,
+                                     struct ViewLayer *single_layer,
+                                     struct Object *camera_override,
+                                     int frame,
+                                     float subframe,
+                                     bool write_still);
+bool RE_RenderFrame_emscripten_step();
+void RE_RenderFrame_emscripten_cancel();
+#endif
+
 }  // namespace blender

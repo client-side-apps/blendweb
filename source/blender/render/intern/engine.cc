@@ -914,6 +914,14 @@ static void engine_render_view_layer(Render *re,
     }
   }
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  /* Engine registered an asynchronous frame-stepped render; keep depsgraph and engine alive
+   * until RE_engine_render_emscripten_finish() runs after stepping completes. */
+  if (RE_emscripten_has_stepper()) {
+    return;
+  }
+#endif
+
   /* Optionally composite grease pencil over render result.
    * Only do it if the passes are allocated (and the engine will not override the grease pencil
    * when reading its result from EXR file and writing to the Blender side). */
@@ -1074,6 +1082,12 @@ bool RE_engine_render(Render *re, bool do_all)
       const bool use_grease_pencil = (view_layer_iter->layflag & SCE_LAY_GREASE_PENCIL) != 0;
       engine_render_view_layer(re, engine, view_layer_iter, true, use_grease_pencil);
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+      if (RE_emscripten_has_stepper()) {
+        return true;
+      }
+#endif
+
       /* If render passes are not allocated the render engine deferred final pixels write for
        * later. Need to defer the grease pencil for until after the engine has written the
        * render result to Blender. */
@@ -1138,6 +1152,46 @@ bool RE_engine_render(Render *re, bool do_all)
 
   return true;
 }
+
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+void RE_engine_render_emscripten_finish(Render *re, bool /*canceled*/)
+{
+  if (!re || !re->engine) {
+    return;
+  }
+  RenderEngine *engine = re->engine;
+  RenderEngineType *type = engine->type;
+
+  engine_depsgraph_exit(engine);
+
+  if (type && type->render_frame_finish) {
+    type->render_frame_finish(engine);
+  }
+
+  /* Clear tile data. */
+  engine->flag &= ~RE_ENGINE_RENDERING;
+
+  render_result_free_list(&engine->fullresult, engine->fullresult.first());
+
+  /* re->engine becomes zero if user changed active render engine during render. */
+  if (!engine_keep_depsgraph(engine) || !re->engine) {
+    engine_depsgraph_free(engine);
+
+    RE_engine_free(engine);
+    re->engine = nullptr;
+  }
+
+  if (re->r.scemode & R_EXR_CACHE_FILE) {
+    BLI_rw_mutex_lock(&re->resultmutex, THREAD_LOCK_WRITE);
+    render_result_exr_file_cache_write(re);
+    BLI_rw_mutex_unlock(&re->resultmutex);
+  }
+
+  if (BKE_reports_contain(re->reports, RPT_ERROR)) {
+    G.is_break = true;
+  }
+}
+#endif
 
 void RE_engine_update_render_passes(RenderEngine *engine,
                                     Scene *scene,

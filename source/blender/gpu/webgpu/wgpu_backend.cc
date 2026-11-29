@@ -244,6 +244,11 @@ BottomLevelAS *WGPUBackend::blas_alloc(const char *name)
 void WGPUBackend::shader_cache_dir_clear_old() {}
 void WGPUBackend::render_begin() {}
 void WGPUBackend::render_end() {}
-void WGPUBackend::render_step(bool /*force_resource_release*/) {}
+void WGPUBackend::render_step(bool /*force_resource_release*/)
+{
+  if (WGPUContext *ctx = WGPUContext::get()) {
+    ctx->flush();
+  }
+}
 
 }  // namespace blender::gpu

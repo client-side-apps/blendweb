@@ -28,13 +28,19 @@
 
 #include "BLT_translation.hh"
 
+#include "DRW_engine.hh"
+
 #include "GPU_context.hh"
+#include "GPU_state.hh"
+#include "GPU_texture.hh"
+#include "GPU_texture_pool.hh"
 #include "IMB_imbuf_types.hh"
 
 #include "RE_engine.h"
 #include "RE_pipeline.h"
 
 #include "draw_cache.hh"
+#include "draw_command.hh"
 #include "draw_common.hh"
 #include "draw_sculpt.hh"
 #include "draw_view_data.hh"
@@ -811,6 +817,145 @@ static void workbench_render_update_passes(RenderEngine *engine,
 
 static void workbench_render(RenderEngine *engine, Depsgraph *depsgraph)
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  if (RE_emscripten_async_render_active()) {
+    using namespace blender::draw;
+    struct WorkbenchAsyncState {
+      RenderEngine *engine = nullptr;
+      DRWContext *draw_ctx = nullptr;
+      RenderResult *render_result = nullptr;
+      RenderLayer *render_layer = nullptr;
+      std::string view_name;
+      GPUAsyncReadback *color_rb = nullptr;
+      bool applied = false;
+    };
+
+    Scene *scene = DEG_get_evaluated_scene(depsgraph);
+    ViewLayer *view_layer = DEG_get_evaluated_view_layer(depsgraph);
+    Render *render = engine->re;
+
+    GPU_render_begin();
+    auto *st = new WorkbenchAsyncState();
+    st->engine = engine;
+    st->draw_ctx = new DRWContext(
+        DRWContext::RENDER, depsgraph, {engine->resolution_x, engine->resolution_y});
+    st->draw_ctx->acquire_data();
+    st->draw_ctx->options.draw_background = scene->r.alphamode == R_ADDSKY;
+
+    command::StateSet::set();
+    GPU_viewport(0, 0, int(st->draw_ctx->size[0]), int(st->draw_ctx->size[1]));
+
+    st->render_result = RE_engine_begin_result(engine,
+                                               0,
+                                               0,
+                                               int(st->draw_ctx->size[0]),
+                                               int(st->draw_ctx->size[1]),
+                                               view_layer->name,
+                                               nullptr);
+    st->render_layer = st->render_result->layers.first();
+    RenderView *render_view = st->render_result->views.first();
+    const char *viewname = render_view ? render_view->name : "";
+    st->view_name = viewname;
+    RE_SetActiveRenderView(render, viewname);
+
+    if (workbench_render_framebuffers_init(st->draw_ctx)) {
+      Object *camera_ob = DEG_get_evaluated(depsgraph, RE_GetCamera(render));
+      float4x4 winmat, viewmat, viewinv;
+      RE_GetCameraWindow(render, camera_ob, winmat.ptr());
+      RE_GetCameraModelMatrix(render, camera_ob, viewinv.ptr());
+      viewmat = math::invert(viewinv);
+
+      DRW_cache_restart();
+      draw::View::default_set(float4x4(viewmat), float4x4(winmat));
+
+      workbench::Instance instance;
+      instance.init(depsgraph, camera_ob);
+
+      draw::Manager &manager = *DRW_manager_get();
+      manager.begin_sync();
+      instance.begin_sync();
+      DRW_render_object_iter(
+          engine,
+          depsgraph,
+          [&](draw::ObjectRef &ob_ref, RenderEngine * /*engine*/, Depsgraph * /*depsgraph*/) {
+            instance.object_sync(ob_ref, manager);
+          });
+      instance.end_sync();
+      manager.end_sync();
+
+      DRW_submission_start();
+      DefaultTextureList &dtxl = *st->draw_ctx->viewport_texture_list_get();
+      instance.draw_image_render(manager, dtxl.depth, dtxl.depth_in_front, dtxl.color, engine);
+      DRW_submission_end();
+
+      st->color_rb = GPU_texture_read_async_begin(dtxl.color, false);
+    }
+
+    GPU_framebuffer_restore();
+    st->draw_ctx->suspend();
+
+    REEmscriptenRenderStepper stepper = {};
+    stepper.step = [](void *ud) -> bool {
+      auto *s = static_cast<WorkbenchAsyncState *>(ud);
+      if (!s || !s->color_rb) {
+        return false;
+      }
+      if (!GPU_texture_read_async_is_ready(s->color_rb)) {
+        return true;
+      }
+      float *pixels = GPU_texture_read_async_finish(s->color_rb);
+      s->color_rb = nullptr;
+      if (pixels && s->render_layer) {
+        RenderPass *rp = RE_pass_find_by_name(
+            s->render_layer, RE_PASSNAME_COMBINED, s->view_name.c_str());
+        if (rp) {
+          RE_pass_set_buffer_data(rp, pixels);
+          s->applied = true;
+        }
+        else {
+          MEM_delete(pixels);
+        }
+      }
+      return false;
+    };
+    stepper.finish = [](void *ud, bool canceled) {
+      auto *s = static_cast<WorkbenchAsyncState *>(ud);
+      if (!s) {
+        return;
+      }
+      if (s->color_rb) {
+        GPU_texture_read_async_cancel(s->color_rb);
+        s->color_rb = nullptr;
+      }
+      Render *re = s->engine ? s->engine->re : nullptr;
+      if (re) {
+        DRW_render_context_enable(re);
+      }
+      if (s->draw_ctx) {
+        s->draw_ctx->resume();
+      }
+      if (s->engine && s->render_result) {
+        RE_engine_end_result(s->engine, s->render_result, canceled && !s->applied, false, false);
+      }
+      GPU_framebuffer_restore();
+      gpu::TexturePool::get().reset(true);
+      if (s->draw_ctx) {
+        s->draw_ctx->release_data();
+        delete s->draw_ctx;
+        s->draw_ctx = nullptr;
+      }
+      DRW_cache_free_old_subdiv();
+      GPU_render_end();
+      if (re) {
+        DRW_render_context_disable(re);
+      }
+      delete s;
+    };
+    stepper.userdata = st;
+    RE_emscripten_register_stepper(stepper);
+    return;
+  }
+#endif
   DRW_render_to_image(engine, depsgraph, workbench_render_to_image, [](RenderResult *) {});
 }
 

@@ -89,6 +89,10 @@
 #include "WM_api.hh"
 #include "WM_types.hh"
 
+#ifdef __EMSCRIPTEN__
+#  include <emscripten.h>
+#endif
+
 #include "RE_engine.h"
 
 #include "image_intern.hh"
@@ -1991,6 +1995,39 @@ static bool save_image_op(
 
   WM_main_add_notifier(NC_IMAGE | NA_EDITED, ima);
 
+#ifdef __EMSCRIPTEN__
+  if (ok && opts->filepath[0] != '\0') {
+    const char *mime = "application/octet-stream";
+    switch (opts->im_format.imtype) {
+      case R_IMF_IMTYPE_PNG:
+        mime = "image/png";
+        break;
+      case R_IMF_IMTYPE_JPEG90:
+        mime = "image/jpeg";
+        break;
+      case R_IMF_IMTYPE_WEBP:
+        mime = "image/webp";
+        break;
+      case R_IMF_IMTYPE_BMP:
+        mime = "image/bmp";
+        break;
+      case R_IMF_IMTYPE_TIFF:
+        mime = "image/tiff";
+        break;
+      default:
+        break;
+    }
+    EM_ASM(
+        {
+          if (typeof window !== 'undefined' && window.__onBlenderImageSaved) {
+            window.__onBlenderImageSaved(UTF8ToString($0), UTF8ToString($1));
+          }
+        },
+        opts->filepath,
+        mime);
+  }
+#endif
+
   return ok;
 }
 
@@ -2102,9 +2139,29 @@ static wmOperatorStatus image_save_as_invoke(bContext *C,
     return OPERATOR_CANCELLED;
   }
 
+#ifdef __EMSCRIPTEN__
+  /* Bypass Blender's internal MEMFS file browser: encode directly into /tmp/<name><ext> and
+   * trigger the browser's native Save / Download dialog via window.__onBlenderImageSaved. */
+  BLI_dir_create_recursive("/tmp");
+  char base_name[128] = "render";
+  if (isd->image && isd->image->source != IMA_SRC_VIEWER && isd->image->id.name[2] != '\0') {
+    STRNCPY(base_name, isd->image->id.name + 2);
+    for (char *p = base_name; *p != '\0'; p++) {
+      if (*p == '/' || *p == '\\' || *p == ' ' || *p == ':') {
+        *p = '_';
+      }
+    }
+  }
+  char vfs_path[FILE_MAX];
+  SNPRINTF(vfs_path, "/tmp/%s", base_name);
+  BKE_image_path_ext_from_imformat_ensure(vfs_path, &isd->opts.im_format);
+  RNA_string_set(op->ptr, "filepath", vfs_path);
+  return image_save_as_exec(C, op);
+#else
   image_filesel(C, op, isd->opts.filepath);
 
   return OPERATOR_RUNNING_MODAL;
+#endif
 }
 
 static void image_save_as_cancel(bContext * /*C*/, wmOperator *op)

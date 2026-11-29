@@ -280,6 +280,20 @@ class Instance : public DrawEngine {
   void render_sync();
   void render_frame(RenderEngine *engine, RenderLayer *render_layer, const char *view_name);
   void store_metadata(RenderResult *render_result);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  bool render_should_skip() const
+  {
+    return skip_render_ || !is_loaded(needed_shaders);
+  }
+  void render_sample_emscripten()
+  {
+    render_sample();
+  }
+  void info_clear_emscripten()
+  {
+    info_.clear();
+  }
+#endif
 
   /* Viewport. */
 

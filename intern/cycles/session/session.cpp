@@ -185,6 +185,75 @@ bool Session::step_emscripten()
   progress.set_update();
   return true;
 }
+
+void Session::start_emscripten_f12()
+{
+  session_thread_state_ = SESSION_THREAD_RENDER;
+  progress.reset_sample();
+  if (path_trace_) {
+    path_trace_->zero_display();
+  }
+}
+
+bool Session::step_emscripten_f12()
+{
+  if (session_thread_state_ != SESSION_THREAD_RENDER) {
+    return false;
+  }
+
+  RenderWork render_work = run_update_for_next_iteration();
+  const bool did_cancel = progress.get_cancel();
+
+  if (!render_work) {
+    progress.set_status(did_cancel ? "Canceled" : "Finished");
+    session_thread_state_ = SESSION_THREAD_WAIT;
+    return false;
+  }
+
+  if (did_cancel) {
+    render_scheduler_.render_work_reschedule_on_cancel(render_work);
+    if (!render_work) {
+      progress.set_status("Canceled");
+      session_thread_state_ = SESSION_THREAD_WAIT;
+      return false;
+    }
+  }
+  else {
+    /* Limit to 1 sample per animation frame so the browser UI remains responsive
+     * and progressive updates appear immediately in the Image Editor. */
+    if (render_work.path_trace.num_samples > 1) {
+      render_work.path_trace.num_samples = 1;
+    }
+    render_work.display.update = true;
+  }
+
+  if (device->have_error()) {
+    progress.set_error(device->error_message());
+    session_thread_state_ = SESSION_THREAD_WAIT;
+    return false;
+  }
+
+  {
+    const thread_scoped_lock buffers_lock(buffers_mutex_);
+    update_status_time();
+    path_trace_->render(render_work);
+    update_status_time();
+    if (device->have_error()) {
+      progress.set_error(device->error_message());
+      session_thread_state_ = SESSION_THREAD_WAIT;
+      return false;
+    }
+  }
+
+  progress.set_update();
+
+  if (did_cancel) {
+    progress.set_status("Canceled");
+    session_thread_state_ = SESSION_THREAD_WAIT;
+    return false;
+  }
+  return true;
+}
 #endif
 
 void Session::cancel(bool quick)

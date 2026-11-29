@@ -719,6 +719,9 @@ static void wm_main_step(void *arg)
   }
   wm_window_events_process(C);
   wm_event_do_handlers(C);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+  wm_jobs_emscripten_step(C);
+#endif
   wm_event_do_notifiers(C);
   wm_draw_update(C);
   PRF_frame_mark;
