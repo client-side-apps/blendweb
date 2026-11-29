@@ -530,7 +530,15 @@ ImageSpec imb_create_write_spec(const WriteContext &ctx, int file_channels, Type
     }
     else {
       /* More OIIO formats support inch than meter. */
+#ifdef __EMSCRIPTEN__
+      /* Work around OpenImageIO 3.1.16 + libpng 1.6.58 tEXt keyword error triggered when
+       * ResolutionUnit string attribute is passed to PNGOutput::open() on Emscripten. */
+      if (!STREQ(ctx.file_format, "png")) {
+        file_spec.attribute("ResolutionUnit", "in");
+      }
+#else
       file_spec.attribute("ResolutionUnit", "in");
+#endif
       file_spec.attribute("XResolution", float(ctx.ibuf->ppm[0] * 0.0254));
       file_spec.attribute("YResolution", float(ctx.ibuf->ppm[1] * 0.0254));
     }
