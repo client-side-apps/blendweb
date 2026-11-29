@@ -3674,17 +3674,17 @@ class WM_MT_splash_about(Menu):
         del _ghost_backend, ghost_backend
 
         col.separator(factor=2.0)
-        col.label(text="Blender is free software")
-        col.label(text="Licensed under the GNU General Public License")
+        col.label(text="BlendWeb is an unofficial WebAssembly/WebGPU port of Blender")
+        col.label(text="Not affiliated with or endorsed by the Blender Foundation")
+        col.label(text="Licensed under the GNU General Public License (GPL v3)")
 
         col = split.column(align=True)
         col.emboss = 'PULLDOWN_MENU'
-        col.operator("wm.url_open_preset", text="Donate", icon='FUND').type = 'FUND'
-        col.operator("wm.url_open_preset", text="What's New", icon='URL').type = 'RELEASE_NOTES'
+        col.operator("wm.url_open", text="BlendWeb Source", icon='URL').url = "https://github.com/client-side-apps/blender-web"
+        col.operator("wm.url_open_preset", text="Donate to Blender", icon='FUND').type = 'FUND'
         col.separator(factor=2.0)
         col.operator("wm.url_open_preset", text="Credits", icon='URL').type = 'CREDITS'
         col.operator("wm.url_open", text="License", icon='URL').url = "https://www.blender.org/about/license/"
-        col.operator("wm.url_open", text="Blender Store", icon='URL').url = "https://store.blender.org"
         col.operator("wm.url_open_preset", text="Blender Website", icon='URL').type = 'BLENDER'
 
 
